@@ -21,6 +21,7 @@ import
   ../logos_chain/conf,
   ../logos_chain/consensus/consensus_state,
   ../logos_chain/core/types,
+  ../logos_chain/fork_choice_lifecycle,
   ../logos_chain/networking/network
 
 from ../logos_chain/binary_common import validateBeaconApiQueries
@@ -209,7 +210,7 @@ suite "Logos REST /cryptarchia/info":
       )
 
   test "genesis-only tree reports genesis as tip and LIB":
-    let info = cryptarchiaInfo(consensus)
+    let info = cryptarchiaInfo(consensus, LifecyclePhase.Online)
     check:
       Hash32(info.cryptarchia_info.tip) == gid
       Hash32(info.cryptarchia_info.lib) == gid
@@ -225,14 +226,14 @@ suite "Logos REST /cryptarchia/info":
       id2 = blockId(b2.header)
     check consensus.addHeaderAndTryUpdateTip(b1.header, id1)
     discard consensus.tryUpdateLib()
-    let afterOne = cryptarchiaInfo(consensus)
+    let afterOne = cryptarchiaInfo(consensus, LifecyclePhase.Online)
     check:
       Hash32(afterOne.cryptarchia_info.tip) == id1
       uint64(afterOne.cryptarchia_info.height) == 1
       Hash32(afterOne.cryptarchia_info.lib) == gid
       consensus.addHeaderAndTryUpdateTip(b2.header, id2)
     discard consensus.tryUpdateLib()
-    let afterTwo = cryptarchiaInfo(consensus)
+    let afterTwo = cryptarchiaInfo(consensus, LifecyclePhase.Online)
     check:
       Hash32(afterTwo.cryptarchia_info.tip) == id2
       uint64(afterTwo.cryptarchia_info.height) == 2
@@ -240,11 +241,20 @@ suite "Logos REST /cryptarchia/info":
       uint64(afterTwo.cryptarchia_info.lib_slot) == b1.header.slot
 
   test "state follows the fork choice rule":
-    check cryptarchiaInfo(consensus).cryptarchia_info.state ==
+    check cryptarchiaInfo(consensus, LifecyclePhase.Online).cryptarchia_info.state ==
       RestConsensusState.Bootstrapping
     consensus.switchToOnline()
-    check cryptarchiaInfo(consensus).cryptarchia_info.state ==
+    check cryptarchiaInfo(consensus, LifecyclePhase.Online).cryptarchia_info.state ==
       RestConsensusState.Online
+
+  test "phase follows the lifecycle phase":
+    check:
+      cryptarchiaInfo(consensus, LifecyclePhase.InitialBlockDownload).phase ==
+        RestChainPhase.InitialBlockDownload
+      cryptarchiaInfo(consensus, LifecyclePhase.ProlongedBootstrap).phase ==
+        RestChainPhase.ProlongedBootstrapPeriod
+      cryptarchiaInfo(consensus, LifecyclePhase.Online).phase ==
+        RestChainPhase.Following
 
   test "JSON has bare numbers, plain hex ids, and no data envelope":
     var lib, tip: Hash32

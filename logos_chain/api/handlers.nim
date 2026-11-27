@@ -21,7 +21,7 @@ import
   chronicles,
   faststreams/textio,
   libp2p/[multiaddress, multicodec, switch],
-  ../node,
+  ../[fork_choice_lifecycle, node],
   ../consensus/consensus_state,
   ../networking/[libp2p_json_serialization, network, peer_pool],
   ./[paths, utils]
@@ -109,8 +109,10 @@ proc normalize*(address: MultiAddress, value: PeerId): MaResult[MultiAddress] =
   else:
     ok(address)
 
-func cryptarchiaInfo*(consensus: ConsensusState): RestChainServiceInfo =
-  ## Canonical tip, latest immutable block, and fork choice state of ``consensus``.
+func cryptarchiaInfo*(
+    consensus: ConsensusState, phase: LifecyclePhase): RestChainServiceInfo =
+  ## Canonical tip, latest immutable block, and fork choice state of
+  ## ``consensus``, with the lifecycle ``phase`` of the node.
   let
     tip = consensus.canonicalTip
     lib = consensus.latestImmutable
@@ -126,9 +128,13 @@ func cryptarchiaInfo*(consensus: ConsensusState): RestChainServiceInfo =
         of ForkChoiceRule.Bootstrap: RestConsensusState.Bootstrapping
         of ForkChoiceRule.Online: RestConsensusState.Online,
     ),
-    # The lifecycle phase is not available to the API yet. Thus the phase is
-    # a constant.
-    phase: RestChainPhase.Following,
+    # The node does not wait for the genesis time. Thus no phase maps to
+    # `AwaitingGenesisTime`.
+    phase:
+      case phase
+      of LifecyclePhase.InitialBlockDownload: RestChainPhase.InitialBlockDownload
+      of LifecyclePhase.ProlongedBootstrap: RestChainPhase.ProlongedBootstrapPeriod
+      of LifecyclePhase.Online: RestChainPhase.Following,
   )
 
 proc networkInfo*(network: LBP2PNode): RestNetworkInfo =
@@ -173,9 +179,10 @@ proc installNodeApiHandlers*(router: var RestRouter, node: LBNode) =
 
   # GET /cryptarchia/info
   router.api2(MethodGet, CRYPTARCHIA_INFO_PATH) do () -> RestApiResponse:
-    if node.isNil or node.processor.isNil:
+    if node.isNil or node.processor.isNil or node.lifecycle.isNil:
       return RestApiResponse.jsonError(Http503, ChainNotReadyError)
-    RestApiResponse.jsonResponsePlain(cryptarchiaInfo(node.processor.consensus))
+    RestApiResponse.jsonResponsePlain(
+      cryptarchiaInfo(node.processor.consensus, node.lifecycle.phase))
 
   # POST /leader/claim
   router.api2(MethodPost, LEADER_CLAIM_PATH) do () -> RestApiResponse:
