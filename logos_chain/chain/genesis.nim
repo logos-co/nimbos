@@ -23,7 +23,7 @@ from ../consensus/clock import WallclockSeconds
 type
   GenesisState* = object
     validGenesisTx*: ValidGenesisMantleTx
-    faucetZkPublicKey*: ZkPublicKey
+    faucetPk*: Opt[ZkPublicKey] ## none when the deployment has no faucet
     header*: Header
     blockSignature*: Ed25519Signature
 

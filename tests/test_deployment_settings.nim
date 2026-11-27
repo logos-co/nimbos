@@ -78,6 +78,10 @@ const deploymentGenesisBlockMin = """
       - !Ed25519Sig '00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000'
 """
 
+const faucetPkLine = """
+  faucet_pk: 0000000000000000000000000000000000000000000000000000000000000000
+"""
+
 const deploymentSettingsCryptarchiaBlock = """
 cryptarchia:
   epoch_config:
@@ -99,9 +103,7 @@ cryptarchia:
       threshold: 1
       epoch: 0
   gossipsub_protocol: /a/cryp
-""" & deploymentGenesisBlockMin & """
-  faucet_pk: '0000000000000000000000000000000000000000000000000000000000000001'
-"""
+""" & deploymentGenesisBlockMin & faucetPkLine
 
 const deploymentSettingsTimeBlock = """
 time:
@@ -401,6 +403,21 @@ suite "deployment-settings":
       ds.cryptarchia.securityParam == 1
       ds.cryptarchia.uncleReferenceWindowInBlock == 12'u32
       ds.cryptarchia.genesisState.validGenesisTx.tx.ops.len == 2
+
+  test "parseDeploymentSettings: no faucet_pk gives no faucet key":
+    let ds = parseDeploymentSettings(
+        minimalValidYaml.replace(faucetPkLine, "")).valueOr:
+      check false
+      return
+    check ds.cryptarchia.genesisState.faucetPk.isNone
+
+  test "parseDeploymentSettings: null faucet_pk gives no faucet key":
+    for nullValue in ["null", "~", ""]:
+      let ds = parseDeploymentSettings(minimalValidYaml.replace(
+          faucetPkLine, "  faucet_pk: " & nullValue & "\n")).valueOr:
+        check false
+        return
+      check ds.cryptarchia.genesisState.faucetPk.isNone
 
   test "validateDeploymentSettings: empty blend.common.protocol_name":
     let badYaml = deploymentSettingsBlendBlock.replace(

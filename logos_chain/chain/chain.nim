@@ -91,7 +91,7 @@ func ledgerConfig*(settings: DeploymentSettings): LedgerConfig =
       nonceStabilization: uint64(c.epochConfig.epochPeriodNonceStabilization)),
     slotActivationCoeff: c.slotActivationCoeff,
     learningRateFixed: fixedPoint(c.learningRate),
-    faucetPk: Opt.some(c.genesisState.faucetZkPublicKey),
+    faucetPk: c.genesisState.faucetPk,
     uncleWindowSlots:
       slotsForBlocks(uint64(c.uncleReferenceWindowInBlock), c.slotActivationCoeff))
 

@@ -136,7 +136,6 @@ func validateDeploymentSettingsStructure(root: YamlNode): Result[void, string] =
   needPath(["cryptarchia", "sdp_config", "min_stake", "threshold"])
   needPath(["cryptarchia", "sdp_config", "min_stake", "epoch"])
   needPath(["cryptarchia", "gossipsub_protocol"])
-  needPath(["cryptarchia", "faucet_pk"])
   ? validateCryptarchiaGenesisYaml(root)
   needPath(["time", "slot_duration"])
   needPath(["mempool", "pubsub_topic"])
