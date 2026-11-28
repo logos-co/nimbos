@@ -66,7 +66,7 @@ proc sendGetTipRequest*(
       of gtrFailure:
         debug "IBD GetTip deserialize ok (peer failure)",
           peer,
-          reason = resp.failureMessage
+          reason = resp.reason
       debug "IBD GetTip exchange complete", peer
       return Opt.some(resp)
     except BincodeError as exc:

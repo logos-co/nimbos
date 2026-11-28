@@ -147,8 +147,7 @@ proc serveDownloadBlocksRequest(
         debug "Sync handler: block load failed", blockId = sbyteutils.toHex(sendIds[i])
         await writeResp(DownloadBlocksResponse(
           kind: dbrFailure,
-          blocksUnavailableReason: BlocksUnavailableReason(
-            kind: burUnknown, message: "block load failed")))
+          blocksUnavailableReason: BlocksUnavailableReason(kind: burUnknown)))
         debug "Sync handler: download failure response ok",
           targetBlock = sbyteutils.toHex(req.targetBlock)
         return
@@ -160,8 +159,7 @@ proc serveDownloadBlocksRequest(
       debug "Sync handler: block encode failed", blockId = sbyteutils.toHex(sendIds[i])
       await writeResp(DownloadBlocksResponse(
         kind: dbrFailure,
-        blocksUnavailableReason: BlocksUnavailableReason(
-          kind: burUnknown, message: "block encode failed")))
+        blocksUnavailableReason: BlocksUnavailableReason(kind: burUnknown)))
       debug "Sync handler: download failure response ok",
         targetBlock = sbyteutils.toHex(req.targetBlock)
       return
