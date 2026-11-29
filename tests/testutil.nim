@@ -99,6 +99,7 @@ proc summarizeLongTests*(name: string) =
 const
   TestLoopbackIp = parseIpAddress("127.0.0.1")
   TestQuicAnyPort = Port(0)
+  TestKadProtocolName* = "/logos-blockchain-test/kad/1.0.0"
 
 template loopbackQuicMultiAddr(port: Port): string =
   "/ip4/" & $TestLoopbackIp & "/udp/" & $port & "/quic-v1"
@@ -136,7 +137,6 @@ proc createTestNode*(
     bootstrapNodes: seq[string] = @[],
     bootstrapTimeout: int = DefaultBootstrapTimeout,
     maxPeers: int = 16,
-    logosNetwork: LogosNetworkKind = LogosNetworkKind.Testnet,
 ): LBP2PNode =
   let conf = NetworkConfig(
     listenAddress: some(TestLoopbackIp),
@@ -147,7 +147,7 @@ proc createTestNode*(
     autonatAllowPrivateAddresses: true,
     bootstrapNodes: bootstrapNodes,
     bootstrapTimeout: bootstrapTimeout,
-    logosNetwork: logosNetwork,
+    kadProtocolName: TestKadProtocolName,
   )
   createLBP2PNode(getTestHmacRng(), conf, getRandomNetKeys()).expect("valid test node")
 

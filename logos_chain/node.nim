@@ -39,7 +39,7 @@ type
   LBNode* = ref object
     network*: LBP2PNode
     config*: LBNodeConf
-    deploymentSettings*: DeploymentSettings
+    eraNetwork*: EraNetworkConfig
     processor*: BlockProcessor
     syncer*: Syncer
     lifecycle*: ForkChoiceLifecycle
@@ -122,7 +122,7 @@ proc init*(
       blockSignature = byteutils.toHex(genesisBlock.signature.data)
 
   let
-    netConfig = networkConfig(config)
+    netConfig = networkConfig(config, deploymentSettings)
     netKeys = rng.loadNetKeys(netConfig).valueOr:
       error "Failed to load network key", err = error
       return Opt.none(LBNode)
@@ -135,23 +135,16 @@ proc init*(
       string(config.dataDir),
       explicitBootstrap = config.bootstrap,
     )
-
-  var nodeSyncer: Syncer = nil
-  if deploymentSettings.network.chainSyncProtocolName.len > 0:
     nodeSyncer = Syncer.init(
       network.switch,
       processor,
-      deploymentSettings.network.chainSyncProtocolName,
+      netConfig.era.chainSyncProtocol,
       peerProvider = proc(): seq[PeerId] = network.connectedPeerIds(),
     )
 
-  if nodeSyncer != nil:
-    info "Syncer configured at node startup",
-      chainSyncProtocol = deploymentSettings.network.chainSyncProtocolName,
-      genesisBlockId = blockId(genesisBlock.header)
-  else:
-    debug "Syncer not configured at node startup",
-      chainSyncProtocol = deploymentSettings.network.chainSyncProtocolName
+  info "Syncer configured at node startup",
+    chainSyncProtocol = netConfig.era.chainSyncProtocol,
+    genesisBlockId = blockId(genesisBlock.header)
 
   # Created last so every earlier failure path has nothing to release.
   let numThreads =
@@ -180,7 +173,7 @@ proc init*(
   ok LBNode(
     network: network,
     config: config,
-    deploymentSettings: deploymentSettings,
+    eraNetwork: netConfig.era,
     processor: processor,
     syncer: nodeSyncer,
     lifecycle: lifecycle,
@@ -239,7 +232,7 @@ proc runOnSecondLoop(node: LBNode): Future[void] {.async: (raises: [CancelledErr
     trace "onSecond task completed", sleepTime, processingTime
 
 proc installMessageValidators(node: LBNode) =
-  let blockTopic = node.deploymentSettings.cryptarchia.gossipsubProtocol
+  let blockTopic = node.eraNetwork.proposalTopic
   if blockTopic.len > 0:
     node.network.addValidator(blockTopic) do (
         proposal: Proposal, src: PeerId
@@ -248,7 +241,7 @@ proc installMessageValidators(node: LBNode) =
   else:
     warn "Cryptarchia block gossipsub protocol topic is empty, validator not installed"
 
-  let mempoolTopic = node.deploymentSettings.mempool.pubsubTopic
+  let mempoolTopic = node.eraNetwork.mempoolTopic
   if mempoolTopic.len > 0:
     node.network.addValidator(mempoolTopic) do (
         htx: HashedSignedMantleTx, src: PeerId
@@ -260,7 +253,7 @@ proc installMessageValidators(node: LBNode) =
     warn "Mempool pubsub topic is empty, validator not installed"
 
 proc subscribeBlockTopic(node: LBNode) =
-  let blockTopic = node.deploymentSettings.cryptarchia.gossipsubProtocol
+  let blockTopic = node.eraNetwork.proposalTopic
   if blockTopic.len > 0:
     node.network.subscribe(blockTopic, TopicParams.init())
     debug "Subscribed to block gossip topic", topic = blockTopic

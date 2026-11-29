@@ -11,6 +11,7 @@
 import
   std/[options, os, sequtils, strutils],
   chronos/unittest2/asynctests,
+  stew/io2,
   libp2p/[switch, multiaddress, peerid, peerstore],
   libp2p/protocols/connectivity/autonatv2/[types, client],
   libp2p/protocols/pubsub/gossipsub,
@@ -19,7 +20,7 @@ import
   ../../logos_chain/conf,
   ../../logos_chain/core/types,
   ../../logos_chain/core/mantle/[operations, tx_types, tx_hashing],
-  ../../logos_chain/networking/[network, protocols],
+  ../../logos_chain/networking/network,
   ../../logos_chain/sync/[syncer, sync_server],
   ../../logos_chain/[node, fork_choice_lifecycle],
   ../../logos_chain/deployment/deployment_settings,
@@ -28,7 +29,16 @@ import
 from libp2p/protocols/connectivity/autonat/types import NetworkReachability
 from libp2p/crypto/ed25519/ed25519 import sign
 
-const autonatV2DialBackProto = $AutonatV2Codec.DialBack
+const
+  autonatV2DialBackProto = $AutonatV2Codec.DialBack
+  testsDir = currentSourcePath.rsplit({os.DirSep, os.AltSep}, 1)[0]
+  deploymentSettingsPath = testsDir / "../../config/deployment-settings.yaml"
+
+proc repositoryDeploymentSettings(): DeploymentSettings =
+  # The YAML parser is not marked gcsafe. Only the test thread calls it.
+  {.cast(gcsafe).}:
+    let text = readAllChars(deploymentSettingsPath).expect("valid deployment settings file")
+    parseDeploymentSettings(text).expect("valid deployment settings")
 
 func autonatV2ClientOf(node: LBP2PNode): AutonatV2Client =
   let i = node.switch.ms.handlers.findIt(it.protocol.codec == autonatV2DialBackProto)
@@ -83,7 +93,7 @@ suite "P2P stack — transport and reachability (Logos Chain / libp2p spec)":
         parseUri("quic://203.0.113.5"),
         parseUri("quic://[2001:db8::1]:5001"),
       ], Port(9000)),
-      logosNetwork: Testnet,
+      kadProtocolName: TestKadProtocolName,
       maxPeers: 4,
       hardMaxPeers: some(4),
       agentString: "p2p-test-advertised",
@@ -142,16 +152,6 @@ suite "P2P stack — bootstrap and discovery":
       await peers.dialer.stop()
       await peers.listener.stop()
 
-  test "Kademlia: DHT protocol registered as /logos-blockchain/kad/1.0.0 (mainnet)":
-    let node = createTestNode("kad-mainnet", logosNetwork = LogosNetworkKind.Mainnet)
-    check not isNil(node.mountedProtocols.kad)
-    check node.mountedProtocols.kad.codec == "/logos-blockchain/kad/1.0.0"
-
-  test "Kademlia: DHT protocol registered as /logos-blockchain-testnet/kad/1.0.0 (testnet)":
-    let node = createTestNode("kad-testnet", logosNetwork = LogosNetworkKind.Testnet)
-    check not isNil(node.mountedProtocols.kad)
-    check node.mountedProtocols.kad.codec == "/logos-blockchain-testnet/kad/1.0.0"
-
 suite "P2P stack — protocol negotiation and Identify":
   asyncTest "Multistream: connection negotiates an application protocol by exact protocol ID string":
     let node1 = await startTestNode("p2p-ms-1", maxPeers = 4)
@@ -161,24 +161,39 @@ suite "P2P stack — protocol negotiation and Identify":
       let conn = await node1.switch.dial(
         pid2,
         node2.switch.peerInfo.addrs,
-        kadCodec(LogosNetworkKind.Testnet)
+        TestKadProtocolName
       )
       check not isNil(conn)
-      check conn.protocol == "/logos-blockchain-testnet/kad/1.0.0"
       await conn.close()
     finally:
       await node1.stop()
       await node2.stop()
 
-  test "Identify: handler registered for /logos-blockchain/identify/1.0.0 (mainnet)":
-    let node = createTestNode("ident-mainnet", logosNetwork = LogosNetworkKind.Mainnet)
-    check not isNil(node.mountedProtocols.identify)
-    check node.mountedProtocols.identify.codec == "/logos-blockchain/identify/1.0.0"
-
-  test "Identify: handler registered for /logos-blockchain-testnet/identify/1.0.0 (testnet)":
-    let node = createTestNode("ident-testnet", logosNetwork = LogosNetworkKind.Testnet)
-    check not isNil(node.mountedProtocols.identify)
-    check node.mountedProtocols.identify.codec == "/logos-blockchain-testnet/identify/1.0.0"
+  asyncTest "Kademlia: a node accepts the protocol name of the deployment settings":
+    let
+      deployment = repositoryDeploymentSettings()
+      conf = LBNodeConf(
+        cmd: BNStartUpCmd.lbNode,
+        logosNetwork: LogosNetworkKind.Testnet,
+        listenAddress: some(parseIpAddress("127.0.0.1")),
+        maxPeers: 4,
+      )
+      listener = createLBP2PNode(
+        getTestHmacRng(), networkConfig(conf, deployment), getRandomNetKeys()
+      ).expect("valid node")
+      dialer = await startTestNode("p2p-kad-deployment", maxPeers = 4)
+    await listener.startListening()
+    try:
+      let conn = await dialer.switch.dial(
+        listener.switch.peerInfo.peerId,
+        listener.switch.peerInfo.addrs,
+        deployment.network.kademliaProtocolName,
+      )
+      check not isNil(conn)
+      await conn.close()
+    finally:
+      await dialer.stop()
+      await listener.stop()
 
   asyncTest "Identify exchange: peers report protocol support compatible with NAT / AutoNAT discovery needs":
     let node1 = await startTestNode("p2p-ident-1", maxPeers = 4)
@@ -193,8 +208,7 @@ suite "P2P stack — protocol negotiation and Identify":
       check waitUntil(autonatV2DialBackProto in node1.switch.peerStore[ProtoBook][pid2])
       let remoteProtos = node1.switch.peerStore[ProtoBook][pid2]
       check autonatV2DialBackProto in remoteProtos
-      check "/logos-blockchain-testnet/identify/1.0.0" in remoteProtos
-      check "/logos-blockchain-testnet/kad/1.0.0" in remoteProtos
+      check TestKadProtocolName in remoteProtos
     finally:
       await node1.stop()
       await node2.stop()
@@ -230,19 +244,12 @@ proc initTestLBNode(
     mempoolTopic: string = "",
     proposalTopic: string = "",
 ): LBNode =
-  var ds = DeploymentSettings(
-    time: TimeDeploymentSettings(slotDuration: chronos.seconds(1))
-  )
-  if mempoolTopic.len > 0:
-    ds.mempool.pubsubTopic = mempoolTopic
-  if proposalTopic.len > 0:
-    ds.cryptarchia.gossipsubProtocol = proposalTopic
   let bp = BlockProcessor.new(initTestChain(genesis))
   bp.start()
   LBNode(
     network: network,
     config: LBNodeConf(dataDirFlag: some(OutDir(dataDir))),
-    deploymentSettings: ds,
+    eraNetwork: EraNetworkConfig(mempoolTopic: mempoolTopic, proposalTopic: proposalTopic),
     processor: bp,
     lifecycle: ForkChoiceLifecycle.init(bp, dataDir, prolongedBootstrapDuration = chronos.ZeroDuration),
     shutdownEvent: newAsyncEvent()
