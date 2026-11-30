@@ -11,7 +11,6 @@
 import
   std/[options, os, sequtils, strutils],
   chronos/unittest2/asynctests,
-  stew/io2,
   libp2p/[switch, multiaddress, peerid, peerstore],
   libp2p/protocols/connectivity/autonatv2/[types, client],
   libp2p/protocols/pubsub/gossipsub,
@@ -33,14 +32,6 @@ const
   autonatV2DialBackProto = $AutonatV2Codec.DialBack
   TestMempoolTopic = "/logos-blockchain-test/mempool/1.0.0"
   TestProposalTopic = "/logos-blockchain-test/cryptarchia/1.0.0"
-  testsDir = currentSourcePath.rsplit({os.DirSep, os.AltSep}, 1)[0]
-  deploymentSettingsPath = testsDir / "../../config/deployment-settings.yaml"
-
-proc repositoryDeploymentSettings(): DeploymentSettings =
-  # The YAML parser is not marked gcsafe. Only the test thread calls it.
-  {.cast(gcsafe).}:
-    let text = readAllChars(deploymentSettingsPath).expect("valid deployment settings file")
-    parseDeploymentSettings(text).expect("valid deployment settings")
 
 func autonatV2ClientOf(node: LBP2PNode): AutonatV2Client =
   let i = node.switch.ms.handlers.findIt(it.protocol.codec == autonatV2DialBackProto)
@@ -172,8 +163,12 @@ suite "P2P stack — protocol negotiation and Identify":
       await node2.stop()
 
   asyncTest "Kademlia: a node accepts the protocol name of the deployment settings":
+    # The dial fails if the listener mounts a name that the --network option
+    # selects, and not the name of the deployment settings.
+    const deploymentKadName = "/logos-blockchain-test-deployment/kad/1.0.0"
+    var deployment: DeploymentSettings
+    deployment.network.kademliaProtocolName = deploymentKadName
     let
-      deployment = repositoryDeploymentSettings()
       conf = LBNodeConf(
         cmd: BNStartUpCmd.lbNode,
         logosNetwork: LogosNetworkKind.Testnet,
@@ -189,7 +184,7 @@ suite "P2P stack — protocol negotiation and Identify":
       let conn = await dialer.switch.dial(
         listener.switch.peerInfo.peerId,
         listener.switch.peerInfo.addrs,
-        deployment.network.kademliaProtocolName,
+        deploymentKadName,
       )
       check not isNil(conn)
       await conn.close()
