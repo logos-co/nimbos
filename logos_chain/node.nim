@@ -232,31 +232,26 @@ proc runOnSecondLoop(node: LBNode): Future[void] {.async: (raises: [CancelledErr
     trace "onSecond task completed", sleepTime, processingTime
 
 proc installMessageValidators(node: LBNode) =
-  let blockTopic = node.eraNetwork.proposalTopic
-  if blockTopic.len > 0:
-    node.network.addValidator(blockTopic) do (
-        proposal: Proposal, src: PeerId
-    ) -> ValidationResult:
-      node.processor.processProposal(proposal, src)
-  else:
-    warn "Cryptarchia block gossipsub protocol topic is empty, validator not installed"
+  # The deployment settings validation rejects an empty topic.
+  let
+    blockTopic = node.eraNetwork.proposalTopic
+    mempoolTopic = node.eraNetwork.mempoolTopic
+  node.network.addValidator(blockTopic) do (
+      proposal: Proposal, src: PeerId
+  ) -> ValidationResult:
+    node.processor.processProposal(proposal, src)
 
-  let mempoolTopic = node.eraNetwork.mempoolTopic
-  if mempoolTopic.len > 0:
-    node.network.addValidator(mempoolTopic) do (
-        htx: HashedSignedMantleTx, src: PeerId
-    ) -> ValidationResult:
-      node.processor.processTx(htx, src)
-    node.network.subscribe(mempoolTopic, TopicParams.init())
-    debug "Subscribed to mempool gossip topic", topic = mempoolTopic
-  else:
-    warn "Mempool pubsub topic is empty, validator not installed"
+  node.network.addValidator(mempoolTopic) do (
+      htx: HashedSignedMantleTx, src: PeerId
+  ) -> ValidationResult:
+    node.processor.processTx(htx, src)
+  node.network.subscribe(mempoolTopic, TopicParams.init())
+  debug "Subscribed to mempool gossip topic", topic = mempoolTopic
 
 proc subscribeBlockTopic(node: LBNode) =
   let blockTopic = node.eraNetwork.proposalTopic
-  if blockTopic.len > 0:
-    node.network.subscribe(blockTopic, TopicParams.init())
-    debug "Subscribed to block gossip topic", topic = blockTopic
+  node.network.subscribe(blockTopic, TopicParams.init())
+  debug "Subscribed to block gossip topic", topic = blockTopic
 
 proc stop(node: LBNode) {.async: (raises: []).} =
   await node.processor.stop()
