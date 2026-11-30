@@ -99,7 +99,9 @@ type
       name: "log-file" .}: Option[OutFile]
 
     logosNetwork* {.
-      desc: "Logos Chain network kind: mainnet (production) or testnet (dev/test). It sets the default data directory, and testnet permits private addresses in AutoNAT"
+      desc: "Logos Chain network kind: mainnet (production) or testnet (dev/test). " &
+            "It sets the default data directory, and testnet permits private " &
+            "addresses in AutoNAT"
       defaultValue: Mainnet
       defaultValueDesc: "mainnet"
       name: "network" .}: LogosNetworkKind
@@ -303,14 +305,16 @@ type
     mempoolTopic*: string
     proposalTopic*: string
 
-  ## Network settings from ``LBNodeConf`` and ``DeploymentSettings``. The node
-  ## makes them one time at startup.
   NetworkConfig* = object
+    ## Network settings from ``LBNodeConf`` and ``DeploymentSettings``. The node
+    ## makes them one time at startup.
     listenAddress*: Option[IpAddress]
     quicPort*: Port
     announcedAddresses*: seq[MultiAddress]
     kadProtocolName*: string
     identifyProtocolName*: string
+    # The node layer reads these names; the libp2p stack does not. They are
+    # here so that all network names have one source.
     era*: EraNetworkConfig
     maxPeers*: int
     hardMaxPeers*: Option[int]
