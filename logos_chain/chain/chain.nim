@@ -327,16 +327,14 @@ func shouldRemember(err: LedgerError): bool =
       LedgerError.InsufficientBalance,
       LedgerError.TooMuchExecutionGas,
       LedgerError.DuplicateDeclaration,
-      LedgerError.DuplicateProviderOrZkId,
+      LedgerError.DuplicateProviderId,
       LedgerError.LockedNoteNotFound,
       LedgerError.InsufficientStake,
       LedgerError.LockedNoteServiceConflict,
       LedgerError.MissingServiceParameters,
-      LedgerError.MinStakeNotFound,
       LedgerError.DeclarationNotFound,
       LedgerError.AlreadyWithdrawn,
       LedgerError.InvalidNonce,
-      LedgerError.LockedNoteIdMismatch,
       LedgerError.DeclarationNotInLockedNote,
       LedgerError.TargetEpochNotSet,
       LedgerError.InvalidEpoch,
@@ -353,7 +351,12 @@ func shouldRemember(err: LedgerError): bool =
       LedgerError.DuplicatedVoucherNullifier,
       LedgerError.RewardsRootMismatch,
       LedgerError.InvalidSlot,
-      LedgerError.TotalStakeOverflow:
+      LedgerError.TotalStakeOverflow,
+      LedgerError.PowRewardUnavailable,
+      LedgerError.PowBlockOutsideWindow,
+      LedgerError.PowEpochNonceMismatch,
+      LedgerError.PowTicketAboveTarget,
+      LedgerError.PowTicketClaimed:
     true
 
 func shouldRemember(err: StatelessLedgerError): bool =

@@ -342,7 +342,7 @@ proc queryTrustedTipsOnce(
         continue
     case resp.kind
     of gtrFailure:
-      debug "IBD: GetTip returned failure", peer, reason = resp.failureMessage
+      debug "IBD: GetTip returned failure", peer, reason = resp.reason
     of gtrTip:
       let tip = resp.tip.id
       info "IBD: GetTip returned success",

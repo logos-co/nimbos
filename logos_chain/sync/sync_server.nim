@@ -91,7 +91,7 @@ proc serveGetTipRequest(
   let
     tipResp =
       if ibdInProgress:
-        GetTipResponse(kind: gtrFailure, failureMessage: "initial block download in progress")
+        GetTipResponse(kind: gtrFailure, reason: GetTipResponseReason.NodeNotOnline)
       else:
         GetTipResponse(kind: gtrTip, tip: consensus.canonicalTip)
     respInner = try:

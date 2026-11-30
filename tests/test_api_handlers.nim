@@ -366,7 +366,7 @@ suite "Logos REST /network/info":
     let node = await startTestNode("network-info-discovered")
     try:
       let
-        kad = node.mountedProtocols.kad
+        kad = node.kad
         remotePeerId = getRandomPeerId()
         remotePeer = node.getPeer(remotePeerId)
       check kad.rtable.insert(remotePeerId)

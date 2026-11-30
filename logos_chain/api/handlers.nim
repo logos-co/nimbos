@@ -141,7 +141,7 @@ proc networkInfo*(network: LBP2PNode): RestNetworkInfo =
   ## Addresses, established connections, and discovered peers of ``network``.
   let
     connections = network.switch.connManager.getConnections()
-    discovered = discoveredPeers(network.mountedProtocols.kad, network.switch)
+    discovered = discoveredPeers(network.kad, network.switch)
   RestNetworkInfo(
     listen_addresses: network.listenAddresses(),
     peer_id: network.switch.peerInfo.peerId,
