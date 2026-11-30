@@ -130,10 +130,16 @@ proc init*(
       error "Failed to initialize node", err = error
       return Opt.none(LBNode)
     processor = BlockProcessor.new(chain)
+    prolongedBootstrapDuration =
+      if config.prolongedBootstrapPeriod.isSome:
+        chronos.seconds(int64(config.prolongedBootstrapPeriod.get))
+      else:
+        ProlongedBootstrapDuration
     lifecycle = ForkChoiceLifecycle.init(
       processor,
       string(config.dataDir),
       explicitBootstrap = config.bootstrap,
+      prolongedBootstrapDuration = prolongedBootstrapDuration,
     )
     nodeSyncer = Syncer.init(
       network.switch,

@@ -40,7 +40,7 @@ type
     of burStartBlockNotFound:
       discard
     of burUnknown:
-      message*: string
+      discard
 
   DownloadBlocksResponseKind* {.pure.} = enum
     dbrBlock = 0
@@ -67,6 +67,9 @@ type
     of rmGetTip:
       discard
 
+  GetTipResponseReason* {.pure.} = enum
+    NodeNotOnline = 0
+
   GetTipResponseKind* {.pure.} = enum
     gtrTip = 0
     gtrFailure = 1
@@ -76,7 +79,7 @@ type
     of gtrTip:
       tip*: BlockInfo
     of gtrFailure:
-      failureMessage*: string
+      reason*: GetTipResponseReason
 
   IBDFailure* = object of CatchableError
 
@@ -98,6 +101,7 @@ deriveBincode(DownloadBlocksRequest)
 deriveBincode(BlocksUnavailableReason)
 deriveBincode(DownloadBlocksResponse)
 deriveBincode(RequestMessage)
+deriveBincode(GetTipResponseReason)
 deriveBincode(GetTipResponse)
 
 {.pop.}

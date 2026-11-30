@@ -142,10 +142,9 @@ proc exampleSerializedGetTipResponseTipWire*(): Opt[seq[byte]] =
   except BincodeError:
     fail getCurrentExceptionMsg()
 
-proc exampleSerializedGetTipResponseFailureWire*(
-    failureUtf8: string,
-): Opt[seq[byte]] =
-  let resp = GetTipResponse(kind: gtrFailure, failureMessage: failureUtf8)
+proc exampleSerializedGetTipResponseFailureWire*(): Opt[seq[byte]] =
+  let resp = GetTipResponse(
+    kind: gtrFailure, reason: GetTipResponseReason.NodeNotOnline)
   try:
     let wire = encode(resp, cryptarchiaSyncBincodeConfig)
     if wire.len == 0:
@@ -184,10 +183,8 @@ func downloadBlocksResponseEqual*(a, b: DownloadBlocksResponse): bool =
     case ra.kind
     of burBlockNotFound:
       ra.headerId == rb.headerId
-    of burStartBlockNotFound:
+    of burStartBlockNotFound, burUnknown:
       true
-    of burUnknown:
-      ra.message == rb.message
 
 proc downloadBlocksResponsesForRequest*(
     chain: Chain, req: DownloadBlocksRequest

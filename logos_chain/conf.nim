@@ -236,6 +236,11 @@ type
         defaultValue: false
         name: "bootstrap" .}: bool
 
+      prolongedBootstrapPeriod* {.
+        desc: "Time in seconds that the node stays in the Prolonged Bootstrap Period after the initial block download; 0 skips the period"
+        defaultValueDesc: "86400"
+        name: "prolonged-bootstrap-period" .}: Option[uint32]
+
       listenAddress* {.
         desc: "Listening address for Logos Chain libp2p traffic"
         defaultValueDesc: "*"

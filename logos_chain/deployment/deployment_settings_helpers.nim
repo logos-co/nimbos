@@ -12,7 +12,7 @@ import
   chronos,
   results,
   stew/[assign2, byteutils],
-  yaml/[dom, loading],
+  yaml/[dom, hints, loading],
   libp2p/multiaddress,
   ../chain/genesis,
   ../core/[types, mantle/tx_types],
@@ -583,6 +583,16 @@ func parseSignedMantleTxFromOpsYaml*(
     "signed mantle tx: len(ops_proofs) must equal len(ops)"
   ok(SignedMantleTx(tx: mantleTx, opProofs: opProofs))
 
+func parseFaucetPk(root: YamlNode): Result[Opt[ZkPublicKey], string] =
+  ## Faucet key of the deployment. A missing or null value gives no key.
+  let node = yamlGetPathNode(root, ["cryptarchia", "faucet_pk"]).valueOr:
+    return ok(Opt.none(ZkPublicKey))
+  # A quoted scalar is a string, never a null.
+  if node.kind == yScalar and node.tag == yTagQuestionMark and
+      guessType(node.content) == yTypeNull:
+    return ok(Opt.none(ZkPublicKey))
+  ok(Opt.some(? parseFieldElementNode(node, "cryptarchia.faucet_pk")))
+
 func parseDeploymentGenesisState*(root: YamlNode): Result[GenesisState, string] =
   let gb = yamlGetPathNode(root, ["cryptarchia", "genesis_block"]).valueOr:
     return err("deployment-settings: missing cryptarchia.genesis_block")
@@ -628,12 +638,10 @@ func parseDeploymentGenesisState*(root: YamlNode): Result[GenesisState, string] 
     )
     validTx = validateGenesisTxStateless(smt).valueOr:
       return err("deployment-settings: invalid genesis transaction: " & $error)
-    faucetNode = yamlGetPathNode(root, ["cryptarchia", "faucet_pk"]).valueOr:
-      return err("deployment-settings: missing cryptarchia.faucet_pk")
-    faucetPk = ? parseFieldElementNode(faucetNode, "cryptarchia.faucet_pk")
+    faucetPk = ? parseFaucetPk(root)
   ok(GenesisState(
     validGenesisTx: validTx,
-    faucetZkPublicKey: faucetPk,
+    faucetPk: faucetPk,
     header: signedHeader,
     blockSignature: blockSig,
   ))

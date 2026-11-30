@@ -23,7 +23,7 @@ logScope:
   topics = "fork_choice_lifecycle"
 
 type
-  LifecyclePhase {.pure.} = enum
+  LifecyclePhase* {.pure.} = enum
     InitialBlockDownload
     ProlongedBootstrap
     Online
@@ -45,7 +45,7 @@ type
     heartbeatFut: Future[void].Raising([CancelledError])
 
 const
-  ProlongedBootstrapDuration = 24.hours
+  ProlongedBootstrapDuration* = 24.hours
     ## Spec: T_boot = 24h prolonged bootstrap period before transitioning to Online fork choice.
   OfflineGracePeriodDuration* = 20.minutes
     ## Spec: T_offline = 20m offline grace period to restart without switching to Bootstrap rule.
@@ -139,6 +139,10 @@ proc init*(
     prolongedBootstrapDuration = ProlongedBootstrapDuration,
 ): ForkChoiceLifecycle =
   initLifecycle(processor, dataDir, explicitBootstrap, prolongedBootstrapDuration)
+
+func phase*(self: ForkChoiceLifecycle): LifecyclePhase =
+  ## The current phase of the node lifecycle.
+  self.phase
 
 func canProposeBlocks*(self: ForkChoiceLifecycle): bool =
   ## Spec: [Cryptarchia Bootstrapping & Synchronization - Proposing New Blocks]
