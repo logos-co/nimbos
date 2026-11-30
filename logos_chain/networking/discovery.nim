@@ -16,12 +16,12 @@
 import
   std/[sets, sequtils],
   chronos, chronicles,
-  libp2p/switch,
+  libp2p/[switch, peeraddrpolicy],
   libp2p/protocols/kademlia,
   ./peer_pool,
   ./bootstrap_nodes
 
-export bootstrap_nodes
+export bootstrap_nodes, peeraddrpolicy
 
 const
   KadBootstrapHeartbeatPeriod* = 10.minutes
@@ -34,6 +34,21 @@ else:
 
 type
   DiscoveredPeerAddr* = tuple[peerId: PeerId, addrs: seq[MultiAddress]]
+
+proc mountKadProtocol*(
+    sw: Switch,
+    codec: string,
+    rng: Rng,
+    addressPolicy: PeerAddressPolicy,
+): KadDHT {.raises: [LPError].} =
+  # The spec gives a fixed protocol name for each network. The caller gives the
+  # name here, because a deployment can set a different name.
+  let
+    config = KadDHTConfig.new(addressPolicy = addressPolicy)
+    kad = KadDHT.new(sw, rng = rng, codec = codec, config = config)
+  kad.codecs = @[codec]
+  sw.mount(kad)
+  kad
 
 func hasRoutingPeers*(kad: KadDHT): bool =
   not isNil(kad) and kad.rtable.buckets.anyIt(it.peers.len > 0)

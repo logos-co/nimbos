@@ -23,7 +23,7 @@ import
   libp2p/stream/connection,
 
   # Local networking modules
-  ./[discovery, protocols, peer_pool, peer_scores],
+  ./[discovery, peer_pool, peer_scores],
 
   # Logos chain core modules
   ../[version, conf]
@@ -33,7 +33,7 @@ from libp2p/crypto/ed25519/ed25519 import EdPrivateKey, fromSeed
 export
   tables, chronos, version, multiaddress, peerinfo,
   connection, bincode, results,
-  discovery, protocols, peer_pool, peer_scores
+  discovery, peer_pool, peer_scores
 
 logScope:
   topics = "networking"
