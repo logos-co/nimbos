@@ -42,8 +42,6 @@ type
 
   BlendCore = object
     scheduler*: BlendScheduler
-    minimumMessagesCoefficient: int
-    normalizationConstant: float
     activityThresholdSensitivity*: int
 
   BlendCommon = object
@@ -114,8 +112,6 @@ func validateDeploymentSettingsStructure(root: YamlNode): Result[void, string] =
   needPath(["blend", "common", "protocol_name"])
   needPath(["blend", "common", "data_replication_factor"])
   needPath(["blend", "core", "scheduler"])
-  needPath(["blend", "core", "minimum_messages_coefficient"])
-  needPath(["blend", "core", "normalization_constant"])
   needPath(["blend", "core", "activity_threshold_sensitivity"])
   needPath(["blend", "core", "scheduler", "cover", "message_frequency_per_round"])
   needPath(["blend", "core", "scheduler", "delayer", "maximum_release_delay_in_rounds"])
@@ -161,8 +157,6 @@ func deploymentSettingsFromYaml(root: YamlNode): Result[DeploymentSettings, stri
               root, ["blend", "core", "scheduler", "delayer", "maximum_release_delay_in_rounds"])
           )
         ),
-        minimumMessagesCoefficient: ? reqInt(root, ["blend", "core", "minimum_messages_coefficient"]),
-        normalizationConstant: ? reqFloat(root, ["blend", "core", "normalization_constant"]),
         activityThresholdSensitivity: ? reqInt(root, ["blend", "core", "activity_threshold_sensitivity"])
       )
     ),
@@ -223,8 +217,6 @@ func validateDeploymentSettings*(ds: DeploymentSettings): Result[void, string] =
   need(ds.blend.common.numBlendLayers > 0, "blend.common.num_blend_layers must be > 0")
   need(ds.blend.common.minimumNetworkSize > 0, "blend.common.minimum_network_size must be > 0")
   need(ds.blend.common.dataReplicationFactor >= 0, "blend.common.data_replication_factor must be >= 0")
-  need(ds.blend.core.minimumMessagesCoefficient > 0, "blend.core.minimum_messages_coefficient must be > 0")
-  need(ds.blend.core.normalizationConstant > 0.0, "blend.core.normalization_constant must be > 0")
   need(ds.blend.core.activityThresholdSensitivity > 0, "blend.core.activity_threshold_sensitivity must be > 0")
   need(ds.blend.core.scheduler.cover.messageFrequencyPerRound > 0.0,
     "blend.core.scheduler.cover.message_frequency_per_round must be > 0")
