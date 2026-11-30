@@ -411,7 +411,7 @@ func parseGenesisOpPayload(
         return err("deployment-settings: locator must be scalar at " & path & ".locators[" & $i & "]")
       let locator = MultiAddress.init(n.content).valueOr:
         return err("deployment-settings: invalid multiaddr at " &
-          path & ".locators[" & $i & "]: " & $error)
+          path & ".locators[" & $i & "]: " & error)
       locators.add(locator)
     ok(createSdpDeclareOp(DeclarationMessage(
       serviceType: serviceType,
