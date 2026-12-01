@@ -236,6 +236,7 @@ proc downloadBlocks*(
 ): Future[tuple[reached: bool, latestDownloadedId: Opt[BlockId]]] {.async: (raises: [CancelledError]).} =
   var
     latestDownloadedId = latestDownloadedId
+    cursorHeight = syncer.consensus.latestImmutable.height
     leaderKeyBytes: array[EdPublicKeySize, byte]
   debug "Sync download loop start", peer,
     targetBlock = sbyteutils.toHex(targetBlock)
@@ -284,9 +285,18 @@ proc downloadBlocks*(
           # Sync streams blocks in parent order, so even a recoverable error
           # means this peer's stream is unusable (unless already applied or in flight).
           case error.kind
-          of BlockApplyErrorKind.AlreadyApplied, BlockApplyErrorKind.InFlight:
-            debug "Sync: block already applied or in flight",
-              peer, blockId = sbyteutils.toHex(id), kind = error.kind
+          of BlockApplyErrorKind.AlreadyApplied:
+            debug "Sync: block already applied",
+              peer, blockId = sbyteutils.toHex(id)
+            let h = syncer.consensus.blockHeight(id).valueOr(0)
+            if h > cursorHeight:
+              cursorHeight = h
+              latestDownloadedId = Opt.some(id)
+              progressed = true
+            continue
+          of BlockApplyErrorKind.InFlight:
+            debug "Sync: block already in flight",
+              peer, blockId = sbyteutils.toHex(id)
             continue
           elif error.kind.isRecoverable:
             debug "Sync: block deferred, cancelling download",
@@ -312,6 +322,7 @@ proc downloadBlocks*(
           blockSignature = sbyteutils.toHex(blk.signature.data)
         progressed = true
         latestDownloadedId = Opt.some(id)
+        cursorHeight = max(cursorHeight, syncer.consensus.blockHeight(id).valueOr(0))
         if id == targetBlock:
           debug "Sync: target reached", peer, targetBlock = sbyteutils.toHex(targetBlock)
           return (true, latestDownloadedId)
