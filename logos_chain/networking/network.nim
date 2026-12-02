@@ -776,6 +776,11 @@ func connectedPeerIds*(node: LBP2PNode): seq[PeerId] =
   ## Returns the PeerIds of all peers currently connected and in the peer pool.
   toSeq(node.peerPool.keys)
 
+proc discoveredPeerIds*(node: LBP2PNode): seq[PeerId] =
+  ## Returns PeerIds of unconnected Kademlia-discovered peers eligible for outbound dial.
+  collectKadDiscoveredPeers(node.mountedProtocols.kad, node.switch, node.peerPool)
+    .filterIt(not node.isSeen(it) and it notin node.outboundTable)
+
 proc waitForBootstrapPeers*(
     node: LBP2PNode,
 ): Future[seq[PeerId]] {.async: (raises: [CancelledError]).} =

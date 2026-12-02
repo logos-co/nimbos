@@ -19,15 +19,13 @@ logScope:
 
 const CryptarchiaSyncInnerLengthPrefixSize = 4
 
-func addPrefixLengthToPayload*(inner: seq[byte]): seq[byte] {.raises: [BincodeError].} =
-  let n = inner.len.uint64
-  if n > uint64(uint32.high):
+func addPrefixLengthToPayload*(inner: openArray[byte]): seq[byte] {.raises: [BincodeError].} =
+  if inner.len.uint64 > uint64(uint32.high):
     raise newException(BincodeError, "cryptarchia sync LP inner length exceeds uint32")
-  let le = inner.len.uint32.toBytesLE
-  var framed = newSeq[byte](CryptarchiaSyncInnerLengthPrefixSize + inner.len)
-  assign(framed.toOpenArray(0, 3), le)
+  var framed = newSeqUninit[byte](CryptarchiaSyncInnerLengthPrefixSize + inner.len)
+  assign(framed.toOpenArray(0, 3), inner.len.uint32.toBytesLE)
   if inner.len > 0:
-    assign(framed.toOpenArray(4, framed.high), inner.toOpenArray(0, inner.high))
+    assign(framed.toOpenArray(4, framed.high), inner)
   framed
 
 proc readCryptarchiaPrefixedInner*(
@@ -46,26 +44,29 @@ proc readCryptarchiaPrefixedInner*(
       await conn.readExactly(addr inner[0], innerLen)
       debug "Sync wire read ok", innerBytes = inner.len
       Opt.some(inner)
-  except BincodeError as exc:
-    debug "Sync wire read failed", exc = exc.msg
-    Opt.none(seq[byte])
   except LPStreamError as exc:
     debug "Sync wire read failed", exc = exc.msg
     Opt.none(seq[byte])
 
+proc writeCryptarchiaFramed*(
+    conn: Connection, framed: seq[byte]
+) {.async: (raises: [LPStreamError, CancelledError]).} =
+  ## Write a payload pre-framed via ``addPrefixLengthToPayload``.
+  ## Use this when sending the same frame across multiple streams;
+  ## use ``writeCryptarchiaPrefixedInner`` for single-stream writes.
+  let framedLen = framed.len
+  debug "Sync wire write", framedBytes = framedLen
+  await conn.write(framed)
+  debug "Sync wire write ok", framedBytes = framedLen
+
 proc writeCryptarchiaPrefixedInner*(
     conn: Connection, inner: seq[byte]
 ) {.async: (raises: [BincodeError, LPStreamError, CancelledError]).} =
-  ## Prepend LE ``uint32`` inner length, then write the inner payload on the stream.
-  if inner.len.uint64 > uint64(uint32.high):
-    raise newException(BincodeError, "cryptarchia sync LP inner length exceeds uint32")
-  let lenPrefix = inner.len.uint32.toBytesLE
-  var prefix = newSeqUninit[byte](CryptarchiaSyncInnerLengthPrefixSize)
-  assign(prefix.toOpenArray(0, 3), lenPrefix)
-  debug "Sync wire write", innerBytes = inner.len, framedBytes = CryptarchiaSyncInnerLengthPrefixSize + inner.len
-  await conn.write(prefix)
-  if inner.len > 0:
-    await conn.write(inner)
-  debug "Sync wire write ok", framedBytes = CryptarchiaSyncInnerLengthPrefixSize + inner.len
+  ## Prepend LE ``uint32`` inner length, then write the framed payload on the stream.
+  var framed = addPrefixLengthToPayload(inner)
+  let framedLen = framed.len
+  debug "Sync wire write", innerBytes = inner.len, framedBytes = framedLen
+  await conn.write(move(framed))
+  debug "Sync wire write ok", framedBytes = framedLen
 
 {.pop.}

@@ -11,6 +11,7 @@
 {.push raises: [], gcsafe.}
 
 import
+  std/tables,
   libp2p/[switch, peeraddrpolicy],
   libp2p/protocols/kademlia,
   ../conf
@@ -63,5 +64,10 @@ proc mountKadProtocol*(
   kad.codecs = @[codec]
   sw.mount(kad)
   kad
+
+func supportsProtocol*(protoBook: ProtoBook, peerId: PeerId, proto: string): bool =
+  protoBook.book.withValue(peerId, protos):
+    return protos[].len == 0 or proto in protos[]
+  true
 
 {.pop.}

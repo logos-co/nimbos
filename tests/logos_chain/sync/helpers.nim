@@ -64,7 +64,7 @@ proc mountTestServer*(
     sw: Switch, chain: Chain, protocol = testChainSyncProtocol
 ) {.raises: [LPError].} =
   ## Syncer that only serves. Its processor loop does not run.
-  let syncer = Syncer.init(sw, BlockProcessor.new(chain), protocol, nil)
+  let syncer = Syncer.init(sw, BlockProcessor.new(chain), protocol, nil, nil)
   mountCryptarchiaSyncHandler(syncer)
 
 template withProcessor*(chain: Chain, body: untyped) =
@@ -81,8 +81,9 @@ template withClientSyncerOn*(
   ## Client syncer on the caller's switch, stopped with its processor after `body`.
   let
     bp = BlockProcessor.new(clientChain)
+    emptyPeers: PeerProvider = proc(): seq[PeerId] = @[]
     clientSyncer {.inject.} =
-      Syncer.init(sw, bp, testChainSyncProtocol, peerProvider)
+      Syncer.init(sw, bp, testChainSyncProtocol, peerProvider, emptyPeers)
   bp.start()
   clientSyncer.startOrphanSync()
   try:
