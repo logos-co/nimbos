@@ -300,6 +300,112 @@ proc openWinningStream(
       return win
   Opt.none(OpenedDownloadStream)
 
+proc logIngestedBlock(peer: PeerId, blk: Block, id: BlockId) =
+  template hdr: untyped = blk.header
+  var leaderKeyBytes: array[EdPublicKeySize, byte]
+  doAssert toBytes(hdr.proofOfLeadership.leaderKey, leaderKeyBytes) == EdPublicKeySize
+  info "Sync ingested block",
+    peer,
+    id = sbyteutils.toHex(id),
+    bedrockVersion = hdr.bedrockVersion,
+    parent = sbyteutils.toHex(hdr.parentBlock),
+    slot = hdr.slot,
+    bodyRoot = sbyteutils.toHex(hdr.bodyRoot),
+    txCount = blk.txs.len,
+    polLeaderVoucher = sbyteutils.toHex(hdr.proofOfLeadership.leaderVoucher),
+    polEntropyContribution = sbyteutils.toHex(hdr.proofOfLeadership.entropyContribution),
+    polProof = sbyteutils.toHex(hdr.proofOfLeadership.proof),
+    polLeaderKey = sbyteutils.toHex(leaderKeyBytes),
+    blockSignature = sbyteutils.toHex(blk.signature.data)
+
+proc ingestDownloadedBlock(
+    syncer: Syncer,
+    peer: PeerId,
+    blk: Block,
+    id: BlockId,
+    cursorHeight: uint64,
+): Future[Result[Opt[uint64], void]] {.async: (raises: [CancelledError]).} =
+  (await syncer.processor.addBlock(blk, id)).isOkOr:
+    # Sync streams blocks in parent order, so even a recoverable error
+    # means this peer's stream is unusable (unless already applied or in flight).
+    case error.kind
+    of BlockApplyErrorKind.AlreadyApplied:
+      debug "Sync: block already applied", peer, blockId = sbyteutils.toHex(id)
+      let h = syncer.consensus.blockHeight(id).valueOr(0)
+      if h > cursorHeight:
+        return ok(Opt.some(h))
+      return ok(Opt.none(uint64))
+    of BlockApplyErrorKind.InFlight:
+      debug "Sync: block already in flight", peer, blockId = sbyteutils.toHex(id)
+      return ok(Opt.none(uint64))
+    elif error.kind.isRecoverable:
+      debug "Sync: block deferred, cancelling download",
+        peer, blockId = sbyteutils.toHex(id), err = error.kind
+      return err()
+    else:
+      warn "Sync: invalid block from peer, cancelling download",
+        peer, blockId = sbyteutils.toHex(id), err = $error
+      return err()
+  logIngestedBlock(peer, blk, id)
+  ok(Opt.some(max(cursorHeight, syncer.consensus.blockHeight(id).valueOr(0))))
+
+proc consumeDownloadBatch(
+    syncer: Syncer,
+    win: OpenedDownloadStream,
+    targetBlock: BlockId,
+    startHeight: uint64,
+    streamTimeout: Duration,
+): Future[Result[(BlockId, uint64), void]] {.async: (raises: [CancelledError]).} =
+  let peer = win.peer
+  var
+    readNoMoreBlocks = false
+    progressed = false
+    blocksRead = 0
+    cursorHeight = startHeight
+    prevId, lastId: BlockId
+  defer:
+    if readNoMoreBlocks:
+      discard await noCancel win.conn.closeWithEOF().withTimeout(streamTimeout)
+    else:
+      await noCancel win.conn.reset()
+
+  while true:
+    let blk =
+      if blocksRead == 0:
+        win.firstBlock
+      else:
+        let blkOpt = (await readDownloadFrame(win.conn, peer, blocksRead, streamTimeout)).valueOr:
+          if not progressed:
+            return err()
+          debug "Sync: stream interrupted after partial progress, continuing",
+            peer, blocksApplied = blocksRead
+          return ok((lastId, cursorHeight))
+        blkOpt.valueOr:
+          readNoMoreBlocks = true
+          if not progressed:
+            debug "Sync: batch made no progress", peer, blocksRead
+            return err()
+          info "Sync: batch applied, continuing", peer, blocksApplied = blocksRead
+          return ok((lastId, cursorHeight))
+    if blocksRead > 0 and blk.header.parentBlock != prevId:
+      debug "Sync: non-contiguous block stream",
+        peer,
+        parent = sbyteutils.toHex(blk.header.parentBlock),
+        expectedParent = sbyteutils.toHex(prevId)
+      return err()
+    let id = blockId(blk.header)
+    prevId = id
+    inc blocksRead
+    let nextHeight = (await ingestDownloadedBlock(syncer, peer, blk, id, cursorHeight)).valueOr:
+      return err()
+    nextHeight.withValue(h):
+      progressed = true
+      lastId = id
+      cursorHeight = h
+      if id == targetBlock:
+        debug "Sync: target reached", peer, targetBlock = sbyteutils.toHex(targetBlock)
+        return ok((id, cursorHeight))
+
 proc downloadBlocks*(
     syncer: Syncer,
     targetBlock: BlockId,
@@ -308,7 +414,6 @@ proc downloadBlocks*(
   var
     latestDownloadedId = Opt.none(BlockId)
     cursorHeight = syncer.consensus.latestImmutable.height
-    leaderKeyBytes: array[EdPublicKeySize, byte]
   debug "Sync download loop start", targetBlock = sbyteutils.toHex(targetBlock)
 
   while true:
@@ -323,88 +428,13 @@ proc downloadBlocks*(
       win = (await openWinningStream(syncer, peers, framedReq, streamTimeout)).valueOr:
         debug "Sync: download request failed", targetBlock = sbyteutils.toHex(targetBlock)
         return false
-      peer = win.peer
-
-    var readNoMoreBlocks = false
-    try:
-      var
-        progressed = false
-        blocksRead = 0
-        prevId: BlockId
-      while true:
-        let blk =
-          if blocksRead == 0:
-            win.firstBlock
-          else:
-            let blkOpt = (await readDownloadFrame(win.conn, peer, blocksRead, streamTimeout)).valueOr:
-              return false
-            blkOpt.valueOr:
-              readNoMoreBlocks = true
-              if not progressed:
-                debug "Sync: batch made no progress", peer, blocksRead
-                return false
-              info "Sync: batch applied, continuing", peer, blocksApplied = blocksRead
-              break
-        template hdr: untyped = blk.header
-        if blocksRead > 0 and hdr.parentBlock != prevId:
-          debug "Sync: non-contiguous block stream",
-            peer,
-            parent = sbyteutils.toHex(hdr.parentBlock),
-            expectedParent = sbyteutils.toHex(prevId)
+      (lastId, nextHeight) =
+        (await consumeDownloadBatch(syncer, win, targetBlock, cursorHeight, streamTimeout)).valueOr:
           return false
-        let id = blockId(hdr)
-        prevId = id
-        inc blocksRead
-        (await syncer.processor.addBlock(blk, id)).isOkOr:
-          # Sync streams blocks in parent order, so even a recoverable error
-          # means this peer's stream is unusable (unless already applied or in flight).
-          case error.kind
-          of BlockApplyErrorKind.AlreadyApplied:
-            debug "Sync: block already applied",
-              peer, blockId = sbyteutils.toHex(id)
-            let h = syncer.consensus.blockHeight(id).valueOr(0)
-            if h > cursorHeight:
-              cursorHeight = h
-              latestDownloadedId = Opt.some(id)
-              progressed = true
-            continue
-          of BlockApplyErrorKind.InFlight:
-            debug "Sync: block already in flight",
-              peer, blockId = sbyteutils.toHex(id)
-            continue
-          elif error.kind.isRecoverable:
-            debug "Sync: block deferred, cancelling download",
-              peer, blockId = sbyteutils.toHex(id), err = error.kind
-            return false
-          else:
-            warn "Sync: invalid block from peer, cancelling download",
-              peer, blockId = sbyteutils.toHex(id), err = $error
-            return false
-        doAssert toBytes(hdr.proofOfLeadership.leaderKey, leaderKeyBytes) == EdPublicKeySize
-        info "Sync ingested block",
-          peer,
-          id = sbyteutils.toHex(id),
-          bedrockVersion = hdr.bedrockVersion,
-          parent = sbyteutils.toHex(hdr.parentBlock),
-          slot = hdr.slot,
-          bodyRoot = sbyteutils.toHex(hdr.bodyRoot),
-          txCount = blk.txs.len,
-          polLeaderVoucher = sbyteutils.toHex(hdr.proofOfLeadership.leaderVoucher),
-          polEntropyContribution = sbyteutils.toHex(hdr.proofOfLeadership.entropyContribution),
-          polProof = sbyteutils.toHex(hdr.proofOfLeadership.proof),
-          polLeaderKey = sbyteutils.toHex(leaderKeyBytes),
-          blockSignature = sbyteutils.toHex(blk.signature.data)
-        progressed = true
-        latestDownloadedId = Opt.some(id)
-        cursorHeight = max(cursorHeight, syncer.consensus.blockHeight(id).valueOr(0))
-        if id == targetBlock:
-          debug "Sync: target reached", peer, targetBlock = sbyteutils.toHex(targetBlock)
-          return true
-    finally:
-      if readNoMoreBlocks:
-        discard await noCancel win.conn.closeWithEOF().withTimeout(streamTimeout)
-      else:
-        await noCancel win.conn.reset()
+    if lastId == targetBlock:
+      return true
+    latestDownloadedId = Opt.some(lastId)
+    cursorHeight = nextHeight
 
 proc queryTrustedTipsOnce(
     syncer: Syncer,

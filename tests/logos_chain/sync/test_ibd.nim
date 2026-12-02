@@ -32,6 +32,18 @@ proc mountStalledServer(
   lp.started = true
   sw.mount(lp)
 
+proc framedBlockResp(blk: ValidBlock): seq[byte] =
+  try:
+    addPrefixLengthToPayload(encode(
+      DownloadBlocksResponse(
+        kind: dbrBlock,
+        downloadedBlock: encode(blk, cryptarchiaSyncBincodeConfig),
+      ),
+      cryptarchiaSyncBincodeConfig,
+    ))
+  except BincodeError as exc:
+    raiseAssert exc.msg
+
 proc mountStaticBatchServer(
     sw: Switch,
     blks: openArray[ValidBlock],
@@ -40,13 +52,7 @@ proc mountStaticBatchServer(
   var frames = newSeqOfCap[seq[byte]](blks.len + 1)
   try:
     for blk in blks:
-      frames.add(addPrefixLengthToPayload(encode(
-        DownloadBlocksResponse(
-          kind: dbrBlock,
-          downloadedBlock: encode(blk, cryptarchiaSyncBincodeConfig),
-        ),
-        cryptarchiaSyncBincodeConfig,
-      )))
+      frames.add(framedBlockResp(blk))
     frames.add(addPrefixLengthToPayload(encode(
       DownloadBlocksResponse(kind: dbrNoMoreBlocks),
       cryptarchiaSyncBincodeConfig,
@@ -354,13 +360,7 @@ suite "sync/initial_block_download (download blocks)":
       targetAfterB1 = exampleBlockId(0x99)
       clientChain = initTestChain(genesis)
       streamReset = newAsyncEvent()
-      b1Frame = addPrefixLengthToPayload(encode(
-        DownloadBlocksResponse(
-          kind: dbrBlock,
-          downloadedBlock: encode(b1, cryptarchiaSyncBincodeConfig),
-        ),
-        cryptarchiaSyncBincodeConfig,
-      ))
+      b1Frame = framedBlockResp(b1)
       badFrame = addPrefixLengthToPayload(@[0xFF'u8])
       streamProto = LPProtocol.new(
         codecs = @[testChainSyncProtocol],
@@ -388,6 +388,71 @@ suite "sync/initial_block_download (download blocks)":
           not (await downloadBlocks(clientSyncer, targetAfterB1))
           clientChain.consensus.hasBlock(b1id)
           await streamReset.wait().withTimeout(1.seconds)
+
+  asyncTest "downloadBlocks resumes from partial progress when stream drops mid-batch":
+    let
+      genesis = testGenesisBlock()
+      gid = blockId(genesis.header)
+      b1 = childValidBlock(genesis.header, gid, SlotNumber(2), [])
+      b1id = blockId(b1.header)
+      b2 = childValidBlock(b1.header, b1id, SlotNumber(3), [])
+      b2id = blockId(b2.header)
+      clientChain = initTestChain(genesis, securityParam = 5)
+      # Keep client's localTip on a taller fork so batch 2 relies on additionalBlocks.
+      clientForkTip = extendChainAfterGenesis(clientChain, 3)
+      b1Frame = framedBlockResp(b1)
+      b2Frame = framedBlockResp(b2)
+    var
+      batch = 0
+      batch2Additional: seq[BlockId]
+    let
+      dropProto = LPProtocol.new(
+        codecs = @[testChainSyncProtocol],
+        handler = proc(conn: Connection, proto: string) {.async: (raises: [CancelledError]).} =
+          defer:
+            await noCancel conn.close()
+          if (await readCryptarchiaPrefixedInner(conn)).isNone:
+            return
+          try:
+            await writeCryptarchiaFramed(conn, b1Frame)
+          except LPStreamError:
+            discard
+      )
+      resumeProto = LPProtocol.new(
+        codecs = @[testChainSyncProtocol],
+        handler = proc(conn: Connection, proto: string) {.async: (raises: [CancelledError]).} =
+          defer:
+            await noCancel conn.close()
+          let raw = (await readCryptarchiaPrefixedInner(conn)).valueOr:
+            return
+          try:
+            batch2Additional =
+              decode(raw, RequestMessage, cryptarchiaSyncBincodeConfig)
+                .downloadBlocksRequest.knownBlocks.additionalBlocks
+            await writeCryptarchiaFramed(conn, b2Frame)
+          except BincodeError, LPStreamError:
+            discard
+      )
+    dropProto.started = true
+    resumeProto.started = true
+    withSwitches:
+      let
+        (peer1, peer2, client) = (startSwitch(), startSwitch(), startSwitch())
+        dynamicPeers: PeerProvider = proc(): seq[PeerId] =
+          inc batch
+          if batch == 1: @[peer1.peerInfo.peerId]
+          else: @[peer2.peerInfo.peerId]
+      peer1.mount(dropProto)
+      peer2.mount(resumeProto)
+      withClientSyncerOn(client, clientChain, dynamicPeers):
+        await client.connect(peer1.peerInfo.peerId, peer1.peerInfo.addrs, forceDial = true)
+        await client.connect(peer2.peerInfo.peerId, peer2.peerInfo.addrs, forceDial = true)
+        check:
+          await downloadBlocks(clientSyncer, b2id)
+          batch == 2
+          batch2Additional == @[b1id]
+          clientChain.consensus.canonicalTip.id == clientForkTip
+          clientChain.consensus.hasBlock(b2id)
 
 suite "sync/initial_block_download (GetTip)":
   asyncTest "sendGetTipRequest round-trips over mounted sync handler":
