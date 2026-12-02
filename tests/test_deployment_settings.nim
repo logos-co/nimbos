@@ -680,10 +680,8 @@ mempool:
       powEnd = minimalValidYaml.find("  gossipsub_protocol:")
       noPow = parseDeploymentSettings(
         minimalValidYaml[0 ..< powStart] & minimalValidYaml[powEnd .. ^1])
-    check:
-      noPow.isErr
-      "missing or invalid path: cryptarchia.pow_config.reward.genesis_pool" in
-        noPow.error
+    check "missing or invalid path: cryptarchia.pow_config.reward.genesis_pool" in
+      noPow.error
 
   test "validateDeploymentSettings rejects PoW values that break the reward arithmetic":
     var spec = parseDeploymentSettings(minimalValidYaml).valueOr:
