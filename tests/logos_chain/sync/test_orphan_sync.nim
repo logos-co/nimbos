@@ -13,7 +13,6 @@ import
   chronos/unittest2/asynctests,
   unittest2,
   results,
-  libp2p/peerid,
   ../../../logos_chain/core/types,
   ../../../logos_chain/chain/[chain, block_processor],
   ../../../logos_chain/sync/[syncer, orphan_sync],
@@ -21,13 +20,12 @@ import
   ../../testutil
 from ../../../logos_chain/core/mantle/primitives import SlotNumber
 
-proc initTestSyncer(peers: seq[PeerId] = @[]): Syncer =
+proc initTestSyncer(): Syncer =
   let
     genesis = createGenesisBlock(testValidGenesisTx())
     chain = initTestChain(genesis)
     bp = BlockProcessor.new(chain)
-    provider = if peers.len > 0: (proc(): seq[PeerId] = peers) else: nil
-  Syncer.init(nil, bp, testChainSyncProtocol, provider)
+  Syncer.init(nil, bp, testChainSyncProtocol, nil, nil)
 
 suite "sync/orphan_sync (OrphanSync decision and lifecycle tests)":
   asyncTest "fetchParent records failure when no candidate peers available":
@@ -45,21 +43,6 @@ suite "sync/orphan_sync (OrphanSync decision and lifecycle tests)":
     check:
       syncer.orphans.retries.getOrDefault(fakeParent).attempts == 1
       syncer.orphans.active.len == 0
-
-  test "nextPeer rotates untried candidate peers across attempts":
-    let
-      peer1 = getRandomPeerId()
-      peer2 = getRandomPeerId()
-      syncer = initTestSyncer(@[peer1, peer2])
-      fakeParent = exampleBlockId(0x66)
-
-    check:
-      # Attempt 1: picks peer1
-      syncer.nextPeer(fakeParent).get == peer1
-      # Attempt 2: filters peer1, picks peer2
-      syncer.nextPeer(fakeParent).get == peer2
-      # Attempt 3: all tried, resets round to peer1
-      syncer.nextPeer(fakeParent).get == peer1
 
   test "retry failure backoff progression and descendant eviction":
     let

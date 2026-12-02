@@ -143,6 +143,7 @@ proc init*(
       processor,
       deploymentSettings.network.chainSyncProtocolName,
       peerProvider = proc(): seq[PeerId] = network.connectedPeerIds(),
+      discoveredPeerProvider = proc(): seq[PeerId] = network.discoveredPeerIds(),
     )
 
   if nodeSyncer != nil:

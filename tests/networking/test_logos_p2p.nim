@@ -424,6 +424,7 @@ suite "P2P stack — GossipSub topics (Logos Chain wire topics)":
         dialerNode.processor,
         testChainSyncProtocol,
         proc(): seq[PeerId] = dialerNode.network.connectedPeerIds(),
+        proc(): seq[PeerId] = dialerNode.network.discoveredPeerIds(),
       )
 
       try:
@@ -470,13 +471,14 @@ suite "P2P stack — GossipSub topics (Logos Chain wire topics)":
         b1 = childBlock(genesis.header, gid, SlotNumber(1), [])
         id1 = blockId(b1.header)
       check (await listenerNode.processor.addBlock(b1, id1)).isOk
-      mountCryptarchiaSyncHandler(Syncer.init(peers.listener.switch, listenerNode.processor, testChainSyncProtocol, nil))
+      mountCryptarchiaSyncHandler(Syncer.init(peers.listener.switch, listenerNode.processor, testChainSyncProtocol, nil, nil))
 
       dialerNode.syncer = Syncer.init(
         peers.dialer.switch,
         dialerNode.processor,
         testChainSyncProtocol,
         proc(): seq[PeerId] = dialerNode.network.connectedPeerIds(),
+        proc(): seq[PeerId] = dialerNode.network.discoveredPeerIds(),
       )
 
       try:

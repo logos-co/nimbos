@@ -80,6 +80,13 @@ suite "Kad discovery — peerstore, rtable, peer pool":
         disc1 == 1
         q1 == 1
         enqueueCalls == 1
+        node.discoveredPeerIds() == @[remotePeerId]
+        await tryEnqueueOutboundConn(
+          node,
+          PeerAddr(peerId: remotePeerId, addrs: @[remoteAddr]),
+          proc(p: PeerAddr): bool = true,
+        )
+        node.discoveredPeerIds().len == 0
 
       let remotePeer = node.getPeer(remotePeerId)
       remotePeer.setDirection(PeerType.Outgoing)
