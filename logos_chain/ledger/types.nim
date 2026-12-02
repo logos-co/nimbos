@@ -79,7 +79,7 @@ type
     ## Proof-of-work reward parameters, derived from the deployment settings.
     genesisPool*: TokenValue
     rateNum*: uint64
-    rateDenominator*: UInt256 ## rate_den * target_claims_per_block * N_b
+    rateDenominator*: UInt128 ## rate_den * target_claims_per_block * N_b
     powShare*: uint64
     shareDen*: uint64
     rewardTargetCap*: UInt256

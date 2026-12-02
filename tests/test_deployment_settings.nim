@@ -698,10 +698,7 @@ mempool:
     template rejects(field, value: untyped, message: string) =
       var ds = spec
       ds.cryptarchia.powReward.field = value
-      let v = validateDeploymentSettings(ds)
-      check:
-        v.isErr
-        message in v.error
+      check message in validateDeploymentSettings(ds).error
     rejects(emaSmoothingFactor, 10, "ema_smoothing_factor must be < ema_smoothing_precision")
     rejects(powShare, 101, "pow_share must be <= share_den")
     rejects(rateNum, 201, "rate_num must be <= rate_den")
@@ -717,6 +714,11 @@ mempool:
     full.cryptarchia.powReward.powShare = 100
     full.cryptarchia.powReward.rateNum = 200
     check validateDeploymentSettings(full).isOk
+    # N_b is 3 in this config. With one factor of 2^64 - 1 the reward divisor
+    # fits 128 bits. With two it is 3 * (2^64 - 1)^2, above 2^128.
+    spec.cryptarchia.powReward.targetClaimsPerBlock = high(uint64)
+    check validateDeploymentSettings(spec).isOk
+    rejects(rateDen, high(uint64), "must fit 128 bits")
 
   test "rewardTargetFloor is 1 without smoothing":
     # max(1, ceil(0 / 10)) = 1.

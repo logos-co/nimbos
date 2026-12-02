@@ -87,18 +87,11 @@ func ledgerConfig*(settings: DeploymentSettings): LedgerConfig =
   let
     c = settings.cryptarchia
     reward = c.powReward
-    schedule = EpochSchedule(
-      basePeriodLength:
-        slotsForBlocks(uint64(c.securityParam), c.slotActivationCoeff),
-      stakeDistributionStabilization:
-        uint64(c.epochConfig.epochStakeDistributionStabilization),
-      nonceBuffer: uint64(c.epochConfig.epochPeriodNonceBuffer),
-      nonceStabilization: uint64(c.epochConfig.epochPeriodNonceStabilization))
     # Each supported `f` is 1 / den. So N_b is the phase sum times
     # `security_param`, which is 3 or more, and the reward divisor is not zero.
-    expectedBlocksPerEpoch = blocksForSlots(schedule.epochLength, c.slotActivationCoeff)
+    expectedBlocksPerEpoch = c.expectedBlocksPerEpoch
   LedgerConfig(
-    epochSchedule: schedule,
+    epochSchedule: c.epochSchedule,
     slotActivationCoeff: c.slotActivationCoeff,
     learningRateFixed: fixedPoint(c.learningRate),
     faucetPk: Opt.some(c.genesisState.faucetZkPublicKey),
@@ -107,9 +100,9 @@ func ledgerConfig*(settings: DeploymentSettings): LedgerConfig =
     pow: PowRewardConfig(
       genesisPool: reward.genesisPool,
       rateNum: reward.rateNum,
-      # Three uint64 factors need at most 192 bits.
-      rateDenominator: reward.rateDen.u256 * reward.targetClaimsPerBlock.u256 *
-        expectedBlocksPerEpoch.u256,
+      # Config load guarantees that the product fits 128 bits.
+      rateDenominator: reward.rateDen.u128 * reward.targetClaimsPerBlock.u128 *
+        expectedBlocksPerEpoch.u128,
       powShare: reward.powShare,
       shareDen: reward.shareDen,
       rewardTargetCap: reward.rewardTargetCap,

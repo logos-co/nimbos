@@ -20,6 +20,8 @@ import
   yaml/dom,
   ./deployment_settings_helpers
 
+from ../consensus/clock import
+  EpochSchedule, blocksForSlots, epochLength, slotsForBlocks
 from ../core/mantle/primitives import EpochNumber, NumberOfEpochs, TokenValue
 from ../core/types import createGenesisHeader
 from ../zk/pol_lottery import Bn254POrder, isSupportedLotteryF
@@ -249,6 +251,21 @@ func deploymentSettingsFromYaml(root: YamlNode): Result[DeploymentSettings, stri
     )
   ))
 
+func epochSchedule*(c: CryptarchiaDeploymentSettings): EpochSchedule =
+  ## The epoch phases over the base period. Requires positive
+  ## `security_param` and `f`.
+  EpochSchedule(
+    basePeriodLength:
+      slotsForBlocks(uint64(c.securityParam), c.slotActivationCoeff),
+    stakeDistributionStabilization:
+      uint64(c.epochConfig.epochStakeDistributionStabilization),
+    nonceBuffer: uint64(c.epochConfig.epochPeriodNonceBuffer),
+    nonceStabilization: uint64(c.epochConfig.epochPeriodNonceStabilization))
+
+func expectedBlocksPerEpoch*(c: CryptarchiaDeploymentSettings): uint64 =
+  ## `EXPECTED_BLOCKS_PER_EPOCH`: the epoch length in slots times `f`.
+  blocksForSlots(c.epochSchedule.epochLength, c.slotActivationCoeff)
+
 func rewardTargetCap*(settings: PowRewardSettings): UInt256 =
   ## `REWARD_TARGET_CAP`: the field modulus shifted right by `minimum_difficulty`.
   if settings.minimumDifficulty >= 256:
@@ -326,6 +343,15 @@ func validateDeploymentSettings*(ds: DeploymentSettings): Result[void, string] =
   # https://github.com/logos-co/logos-lips/blob/9659f156b38a3532f68349da1299791725f9f16d/docs/blockchain/raw/proof-of-work.md#parameters
   need(reward.rateNum <= reward.rateDen,
     "cryptarchia.pow_config.reward.rate_num must be <= rate_den")
+  # Proof of Work 1.1.1, Reward Pool, a proposed revision: the reward per
+  # claim is computed in unsigned 128-bit integers, and the arithmetic is
+  # checked. The three factors of the divisor are uint64, so their product
+  # can need 192 bits.
+  need(
+    reward.rateDen.u256 * reward.targetClaimsPerBlock.u256 *
+      ds.cryptarchia.expectedBlocksPerEpoch.u256 <= stuint(high(UInt128), 256),
+    "cryptarchia.pow_config.reward: rate_den * target_claims_per_block * " &
+      "expected blocks per epoch must fit 128 bits")
   # The pool takes at most the full fee, so the net fee is not negative.
   need(reward.powShare <= reward.shareDen,
     "cryptarchia.pow_config.reward.pow_share must be <= share_den")

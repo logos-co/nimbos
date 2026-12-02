@@ -35,7 +35,7 @@ func compute_epoch_pow_reward(
   # Config load guarantees `rate_num <= rate_den`, and the other factors of
   # the divisor are 1 or more. So the reward is at most the pool and fits
   # uint64.
-  (pool.u256 * cfg.rateNum.u256 div cfg.rateDenominator).truncate(uint64)
+  (pool.u128 * cfg.rateNum.u128 div cfg.rateDenominator).truncate(uint64)
 
 func init*(_: typedesc[PowState], cfg: PowRewardConfig): PowState =
   ## The genesis state: the seeded pool and the reward derived from it.

@@ -85,7 +85,7 @@ suite "chain/epoch wiring (devnet deployment settings)":
       "0xc19139cb84c680a6e14116da06056174a0cfa121e6e5c2450f87d64fc")
     let cfg = ledgerConfig(spec)
     check:
-      cfg.pow.rateDenominator == 43_200_000.u256 # 200 * 10 * 21_600
+      cfg.pow.rateDenominator == 43_200_000.u128 # 200 * 10 * 21_600
       cfg.pow.rewardTargetFloor == stuint(9, 512)
       cfg.pow.rewardTargetCap == specCap
 

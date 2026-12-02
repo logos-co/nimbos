@@ -44,7 +44,7 @@ const
     pow: PowRewardConfig(
       genesisPool: 1_000_000,
       rateNum: 1,
-      rateDenominator: 100.u256,
+      rateDenominator: 100.u128,
       powShare: 10,
       shareDen: 100,
       rewardTargetCap: Bn254POrder shr 1, # about half of all tickets pass
