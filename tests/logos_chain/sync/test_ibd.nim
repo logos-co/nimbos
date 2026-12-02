@@ -193,7 +193,7 @@ suite "sync/initial_block_download (download blocks)":
           not (await downloadBlocks(clientSyncer, exampleBlockId(0x99)))
           streams == 2
 
-  asyncTest "downloadBlocks aborts on non-contiguous block stream":
+  asyncTest "downloadBlocks aborts on non-contiguous, unanchored, or invalid block stream":
     let
       genesis = testGenesisBlock()
       gid = blockId(genesis.header)
@@ -201,16 +201,41 @@ suite "sync/initial_block_download (download blocks)":
       a1id = blockId(a1.header)
       b1 = childValidBlock(genesis.header, gid, SlotNumber(2), [])
       b1id = blockId(b1.header)
+      b2 = childValidBlock(b1.header, b1id, SlotNumber(3), [])
+      b2id = blockId(b2.header)
+      c1 = childValidBlock(genesis.header, gid, SlotNumber(3), [])
+      c1id = blockId(c1.header)
+      c2Bad = mkChildValidBlock(c1.header, c1id, SlotNumber(4))
+      c2BadId = blockId(c2Bad.header)
       clientChain = initTestChain(genesis)
+    var badStreams = 0
     withSwitches:
-      let (server, client) = (startSwitch(), startSwitch())
-      mountStaticBatchServer(server, [a1, b1])
-      withClientSyncerOn(client, clientChain, peerProvider(server.peerInfo.peerId)):
-        await client.connect(server.peerInfo.peerId, server.peerInfo.addrs, forceDial = true)
+      let (nonContigPeer, unanchoredPeer, invalidPeer, client) =
+        (startSwitch(), startSwitch(), startSwitch(), startSwitch())
+      mountStaticBatchServer(nonContigPeer, [a1, b1])
+      mountStaticBatchServer(unanchoredPeer, [b2])
+      mountStaticBatchServer(
+        invalidPeer, [c1, c2Bad], proc() {.gcsafe, raises: [].} = inc badStreams)
+      withClientSyncerOn(client, clientChain, peerProvider(nonContigPeer.peerInfo.peerId)):
+        for peer in [nonContigPeer, unanchoredPeer, invalidPeer]:
+          await client.connect(peer.peerInfo.peerId, peer.peerInfo.addrs, forceDial = true)
         check:
+          # Non-contiguous parent link (b1.parent != a1id).
           not (await downloadBlocks(clientSyncer, b1id))
           clientChain.consensus.hasBlock(a1id)
           not clientChain.consensus.hasBlock(b1id)
+        clientSyncer.peerProvider = peerProvider(unanchoredPeer.peerInfo.peerId)
+        check:
+          # First frame missing parent (OrphanBuffered -> isRecoverable abort).
+          not (await downloadBlocks(clientSyncer, b2id))
+          not clientChain.consensus.hasBlock(b2id)
+        clientSyncer.peerProvider = peerProvider(invalidPeer.peerInfo.peerId)
+        check:
+          # Invalid block after valid prefix aborts immediately without batch-2 retry.
+          not (await downloadBlocks(clientSyncer, c2BadId))
+          badStreams == 1
+          clientChain.consensus.hasBlock(c1id)
+          not clientChain.consensus.hasBlock(c2BadId)
 
   asyncTest "sync handler rejects DownloadBlocksRequest when additionalBlocks exceeds MaxKnownAdditionalBlocks":
     let

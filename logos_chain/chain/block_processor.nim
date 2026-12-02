@@ -232,7 +232,7 @@ proc processBlock(bp: BlockProcessor, entry: BlockEntry) =
         id = toHex(id), slot = header(entry.admittedBlk).slot,
         queueDur, applyDur, err = error.kind
     # Spec: [Cryptarchia Bootstrapping & Synchronization § Listening for New Blocks]
-    # https://github.com/logos-co/logos-lips/blob/663ae35d59d834784dd086cc5f14ec35e8dbecf5/docs/blockchain/raw/cryptarchia-v1-bootstr-sync.md#L200-L228
+    # https://github.com/logos-co/logos-lips/blob/663ae35d59d834784dd086cc5f14ec35e8dbecf5/docs/blockchain/raw/cryptarchia-v1-bootstr-sync.md#L198-L226
     # Only blocks received while listening for new blocks (gossip) trigger orphan sync.
     if error.kind == BlockApplyErrorKind.OrphanBuffered and
         entry.kind == BlockEntryKind.GossipIncoming:

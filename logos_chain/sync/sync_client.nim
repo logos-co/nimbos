@@ -58,10 +58,8 @@ proc requestTip(
     except DialFailedError as exc:
       debug "IBD GetTip dial failed", peer, exc = exc.msg, peerConnected = syncer.sw.isConnected(peer)
       return Opt.none(GetTipResponse)
-  var closedCleanly = false
   defer:
-    if not closedCleanly:
-      await noCancel conn.reset()
+    await noCancel conn.reset()
   debug "IBD GetTip dial ok", peer, protocol = conn.protocol
   try:
     await writeCryptarchiaPrefixedInner(conn, wireReq)
@@ -89,8 +87,6 @@ proc requestTip(
     debug "IBD GetTip deserialize ok (peer failure)",
       peer,
       reason = resp.failureMessage
-  await conn.closeWithEOF()
-  closedCleanly = true
   debug "IBD GetTip exchange complete", peer
   Opt.some(resp)
 
@@ -358,16 +354,12 @@ proc consumeDownloadBatch(
 ): Future[Result[(BlockId, uint64), void]] {.async: (raises: [CancelledError]).} =
   let peer = win.peer
   var
-    readNoMoreBlocks = false
     progressed = false
     blocksRead = 0
     cursorHeight = startHeight
     prevId, lastId: BlockId
   defer:
-    if readNoMoreBlocks:
-      discard await noCancel win.conn.closeWithEOF().withTimeout(streamTimeout)
-    else:
-      await noCancel win.conn.reset()
+    await noCancel win.conn.reset()
 
   while true:
     let blk =
@@ -381,7 +373,6 @@ proc consumeDownloadBatch(
             peer, blocksApplied = blocksRead
           return ok((lastId, cursorHeight))
         blkOpt.valueOr:
-          readNoMoreBlocks = true
           if not progressed:
             debug "Sync: batch made no progress", peer, blocksRead
             return err()
@@ -427,10 +418,10 @@ proc downloadBlocks*(
         return false
       win = (await openWinningStream(syncer, peers, framedReq, streamTimeout)).valueOr:
         debug "Sync: download request failed", targetBlock = sbyteutils.toHex(targetBlock)
-        return false
+        return syncer.consensus.hasBlock(targetBlock)
       (lastId, nextHeight) =
         (await consumeDownloadBatch(syncer, win, targetBlock, cursorHeight, streamTimeout)).valueOr:
-          return false
+          return syncer.consensus.hasBlock(targetBlock)
     if lastId == targetBlock:
       return true
     latestDownloadedId = Opt.some(lastId)
