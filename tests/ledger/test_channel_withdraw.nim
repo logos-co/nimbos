@@ -32,7 +32,7 @@ suite "MantleState.tryApplyChannelWithdraw":
       txHash = mkTxHash()
       op = ChannelWithdrawPayload(channel: cid, inputs: Inputs(noteIds: @[note.id]))
       r = m.tryApplyChannelWithdraw(
-        cs, LockedNotes.init(), op, twoOfTwo(kp1, kp2, txHash), txHash)
+        cs, ServiceNotes.init(), op, twoOfTwo(kp1, kp2, txHash), txHash)
     check r.isOk
     let released = r.get
     check:
@@ -51,7 +51,7 @@ suite "MantleState.tryApplyChannelWithdraw":
       cs = CryptarchiaState.init([note])
       op = ChannelWithdrawPayload(channel: mkChannelId(0xFF), inputs: Inputs(noteIds: @[note.id]))
       r = m.tryApplyChannelWithdraw(
-        cs, LockedNotes.init(), op, ChannelMultiSigProof(), mkTxHash())
+        cs, ServiceNotes.init(), op, ChannelMultiSigProof(), mkTxHash())
     check r.error == ChannelNotFound
 
   test "input that is not a channel note → NotAChannelNote":
@@ -62,7 +62,7 @@ suite "MantleState.tryApplyChannelWithdraw":
       cs = CryptarchiaState.init([note])
       op = ChannelWithdrawPayload(channel: cid, inputs: Inputs(noteIds: @[note.id]))
       r = m.tryApplyChannelWithdraw(
-        cs, LockedNotes.init(), op, ChannelMultiSigProof(), mkTxHash())
+        cs, ServiceNotes.init(), op, ChannelMultiSigProof(), mkTxHash())
     check r.error == NotAChannelNote
 
   test "input owned by another channel → NotAChannelNote":
@@ -75,7 +75,7 @@ suite "MantleState.tryApplyChannelWithdraw":
     var m = seedMantle(cid, [])
     m.channelNotes = seedChannelNotes([(note: note, channel: other)])
     let r = m.tryApplyChannelWithdraw(
-      cs, LockedNotes.init(), op, ChannelMultiSigProof(), mkTxHash())
+      cs, ServiceNotes.init(), op, ChannelMultiSigProof(), mkTxHash())
     check r.error == NotAChannelNote
 
   test "input missing from the UTXO set → InvalidNote":
@@ -86,20 +86,20 @@ suite "MantleState.tryApplyChannelWithdraw":
       cs = CryptarchiaState.init()
       op = ChannelWithdrawPayload(channel: cid, inputs: Inputs(noteIds: @[note.id]))
       r = m.tryApplyChannelWithdraw(
-        cs, LockedNotes.init(), op, ChannelMultiSigProof(), mkTxHash())
+        cs, ServiceNotes.init(), op, ChannelMultiSigProof(), mkTxHash())
     check r.error == InvalidNote
 
-  test "locked input → LockedNote":
+  test "service note input → ServiceNote":
     let
       cid = mkChannelId(13)
       note = mkUtxo(value = 10, pkSeed = 1)
       m = seedMantle(cid, [], [note])
       cs = CryptarchiaState.init([note])
       op = ChannelWithdrawPayload(channel: cid, inputs: Inputs(noteIds: @[note.id]))
-      locked = LockedNotes.init().insert(note.id, initHashSet[DeclarationId]())
+      serviceNotes = ServiceNotes.init().insert(note.id, initHashSet[DeclarationId]())
       r = m.tryApplyChannelWithdraw(
-        cs, locked, op, ChannelMultiSigProof(), mkTxHash())
-    check r.error == LockedNote
+        cs, serviceNotes, op, ChannelMultiSigProof(), mkTxHash())
+    check r.error == ServiceNote
 
   test "signature count != transferThreshold → ThresholdUnmet":
     let
@@ -116,7 +116,7 @@ suite "MantleState.tryApplyChannelWithdraw":
         signatures: @[sign(kp1.seckey, txHash)],
         indexes: @[ChannelKeyIndex(0)],
       )
-      r = m.tryApplyChannelWithdraw(cs, LockedNotes.init(), op, proof, txHash)
+      r = m.tryApplyChannelWithdraw(cs, ServiceNotes.init(), op, proof, txHash)
     check r.error == ThresholdUnmet
 
   test "OOB sig index → InvalidTxProof":
@@ -134,7 +134,7 @@ suite "MantleState.tryApplyChannelWithdraw":
         signatures: @[sign(kp1.seckey, txHash), sign(kp2.seckey, txHash)],
         indexes: @[ChannelKeyIndex(0), ChannelKeyIndex(99)],
       )
-      r = m.tryApplyChannelWithdraw(cs, LockedNotes.init(), op, proof, txHash)
+      r = m.tryApplyChannelWithdraw(cs, ServiceNotes.init(), op, proof, txHash)
     check r.error == InvalidTxProof
 
   test "tampered signature → InvalidTxProof":
@@ -155,7 +155,7 @@ suite "MantleState.tryApplyChannelWithdraw":
         ],
         indexes: @[ChannelKeyIndex(0), ChannelKeyIndex(1)],
       )
-      r = m.tryApplyChannelWithdraw(cs, LockedNotes.init(), op, proof, txHash)
+      r = m.tryApplyChannelWithdraw(cs, ServiceNotes.init(), op, proof, txHash)
     check r.error == InvalidTxProof
 
 suite "applyChannelWithdraw — released notes rejoin the regular note set":
@@ -170,11 +170,11 @@ suite "applyChannelWithdraw — released notes rejoin the regular note set":
         outputs: Outputs(notes: @[mkNote(50, pkSeed = 4)]),
       )
       owned = seedChannelNotes([(note, cid)])
-    check cs.applyTransferState(LockedNotes.init(), owned, transfer).error ==
+    check cs.applyTransferState(ServiceNotes.init(), owned, transfer).error ==
     ChannelNoteSpend
 
     let released = applyChannelWithdraw(owned, op).expect("owned by cid")
-    check cs.applyTransferState(LockedNotes.init(), released, transfer).isOk
+    check cs.applyTransferState(ServiceNotes.init(), released, transfer).isOk
 
   test "preserves LeaderState and the UTXO set":
     let
@@ -193,7 +193,7 @@ suite "applyChannelWithdraw — released notes rejoin the regular note set":
       proof = ChannelMultiSigProof(
         signatures: @[sign(kp.seckey, txHash)], indexes: @[ChannelKeyIndex(0)])
     check:
-      m.tryApplyChannelWithdraw(cs, LockedNotes.init(), op, proof, txHash).isOk
+      m.tryApplyChannelWithdraw(cs, ServiceNotes.init(), op, proof, txHash).isOk
       cs.leader == leader
       cs.utxos.len == 1
 

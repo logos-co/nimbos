@@ -30,7 +30,7 @@ type
   DeclarationInfo* = object
     service*: ServiceType
     providerId*: Ed25519PublicKey
-    lockedNoteId*: NoteId
+    serviceNoteId*: NoteId
     zkId*: ZkPublicKey
     locators*: seq[Locator]
     created*: EpochNumber
@@ -38,18 +38,18 @@ type
     withdrawAt*: Opt[EpochNumber]
     nonce*: Nonce
 
-  LockedNotes* = HashTrieMap[NoteId, HashSet[DeclarationId]]
+  ServiceNotes* = HashTrieMap[NoteId, HashSet[DeclarationId]]
 
   SdpState* = object
     declarations*: HashTrieMap[DeclarationId, DeclarationInfo]
-    lockedNotes*: LockedNotes
+    serviceNotes*: ServiceNotes
     providers*: HashTrieMap[tuple[service: ServiceType, providerId: Ed25519PublicKey], tuple[]]
 
 func init*(_: typedesc[SdpState]): SdpState =
   SdpState()
 
 func `==`*(a, b: SdpState): bool =
-  a.declarations == b.declarations and a.lockedNotes == b.lockedNotes and
+  a.declarations == b.declarations and a.serviceNotes == b.serviceNotes and
   a.providers == b.providers
 
 func getDeclaration*(
@@ -57,16 +57,16 @@ func getDeclaration*(
 ): Opt[DeclarationInfo] =
   state.declarations.get(id)
 
-func getLockedNote*(state: SdpState, id: NoteId): Opt[HashSet[DeclarationId]] =
-  state.lockedNotes.get(id)
+func getServiceNote*(state: SdpState, id: NoteId): Opt[HashSet[DeclarationId]] =
+  state.serviceNotes.get(id)
 
-func lockedNoteHasService*(
+func serviceNoteHasService*(
     state: SdpState, noteId: NoteId, service: ServiceType,
 ): bool =
-  if noteId notin state.lockedNotes:
+  if noteId notin state.serviceNotes:
     false
   else:
-    anyIt(state.lockedNotes.getOrDefault(noteId)):
+    anyIt(state.serviceNotes.getOrDefault(noteId)):
       let info = getDeclaration(state, it)
       info.isSome and info.get().service == service
 
@@ -97,29 +97,29 @@ func removeDeclaration*(
   state.declarations = state.declarations.remove(id)
   state
 
-func addDeclarationToLockedNote*(
+func addDeclarationToServiceNote*(
     state: sink SdpState,
     noteId: NoteId,
     declId: DeclarationId,
 ): SdpState =
-  var declIds = state.lockedNotes.getOrDefault(noteId)
+  var declIds = state.serviceNotes.getOrDefault(noteId)
   declIds.incl(declId)
-  state.lockedNotes = state.lockedNotes.insert(noteId, declIds)
+  state.serviceNotes = state.serviceNotes.insert(noteId, declIds)
   state
 
-func removeDeclarationFromLockedNote*(
+func removeDeclarationFromServiceNote*(
     state: sink SdpState,
     noteId: NoteId,
     declId: DeclarationId,
 ): SdpState =
-  if noteId notin state.lockedNotes:
+  if noteId notin state.serviceNotes:
     return state
-  var declIds = state.lockedNotes.getOrDefault(noteId)
+  var declIds = state.serviceNotes.getOrDefault(noteId)
   declIds.excl(declId)
   if declIds.len == 0:
-    state.lockedNotes = state.lockedNotes.remove(noteId)
+    state.serviceNotes = state.serviceNotes.remove(noteId)
   else:
-    state.lockedNotes = state.lockedNotes.insert(noteId, declIds)
+    state.serviceNotes = state.serviceNotes.insert(noteId, declIds)
   state
 
 func finalizeWithdrawals*(
@@ -133,7 +133,7 @@ func finalizeWithdrawals*(
     # This is `withdrawAt + 1 <= currentEpoch` without the addition. The
     # addition can wrap at the EpochNumber limit.
     if withdrawAt < currentEpoch:
-      state = removeDeclarationFromLockedNote(state, info.lockedNoteId, declId)
+      state = removeDeclarationFromServiceNote(state, info.serviceNoteId, declId)
       state = removeDeclaration(state, declId)
   state
 

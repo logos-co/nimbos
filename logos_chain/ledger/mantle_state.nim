@@ -52,7 +52,7 @@ func tryApplyChannelConfig*(
 proc tryApplyChannelDeposit*(
     ms: sink MantleState,
     cs: sink CryptarchiaState,
-    lockedNotes: LockedNotes,
+    serviceNotes: ServiceNotes,
     op: ChannelDepositPayload,
     sig: ZkSigProof,
     txHash: Hash32,
@@ -60,7 +60,7 @@ proc tryApplyChannelDeposit*(
   ## ChannelDeposit — consumes the input UTXOs and re-creates them as channel
   ## notes. Validate-then-apply.
   ?validateChannelDeposit(
-    ms.channels, ms.channelNotes, cs, lockedNotes, op, sig, txHash)
+    ms.channels, ms.channelNotes, cs, serviceNotes, op, sig, txHash)
   let r = ?applyChannelDeposit(ms.channelNotes, cs, op)
   ms.channelNotes = r.channelNotes
   ok((ms, r.cs))
@@ -68,7 +68,7 @@ proc tryApplyChannelDeposit*(
 func tryApplyChannelWithdraw*(
     ms: sink MantleState,
     cs: CryptarchiaState,
-    lockedNotes: LockedNotes,
+    serviceNotes: ServiceNotes,
     op: ChannelWithdrawPayload,
     proof: ChannelMultiSigProof,
     txHash: Hash32,
@@ -76,21 +76,21 @@ func tryApplyChannelWithdraw*(
   ## ChannelWithdraw — releases the inputs from the channel; the UTXO set is
   ## untouched. Validate-then-apply.
   ?validateChannelWithdraw(
-    ms.channels, ms.channelNotes, cs, lockedNotes, op, proof, txHash)
+    ms.channels, ms.channelNotes, cs, serviceNotes, op, proof, txHash)
   ms.channelNotes = ?applyChannelWithdraw(ms.channelNotes, op)
   ok(ms)
 
 func tryApplyChannelTransfer*(
     ms: sink MantleState,
     cs: sink CryptarchiaState,
-    lockedNotes: LockedNotes,
+    serviceNotes: ServiceNotes,
     op: ChannelTransferPayload,
     proof: ChannelMultiSigProof,
     txHash: Hash32,
 ): Result[tuple[ms: MantleState, cs: CryptarchiaState], LedgerError] =
   ## ChannelTransfer — reassigns channel funds to new keys. Validate-then-apply.
   ?validateChannelTransfer(
-    ms.channels, ms.channelNotes, cs, lockedNotes, op, proof, txHash)
+    ms.channels, ms.channelNotes, cs, serviceNotes, op, proof, txHash)
   let r = ?applyChannelTransfer(ms.channelNotes, cs, op)
   ms.channelNotes = r.channelNotes
   ok((ms, r.cs))

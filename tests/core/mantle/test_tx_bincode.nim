@@ -83,7 +83,7 @@ proc checkOpEqual(a, b: Op) =
       a.payload.sdpDeclare.locators == b.payload.sdpDeclare.locators
       a.payload.sdpDeclare.providerId == b.payload.sdpDeclare.providerId
       a.payload.sdpDeclare.zkId == b.payload.sdpDeclare.zkId
-      a.payload.sdpDeclare.lockedNoteId == b.payload.sdpDeclare.lockedNoteId
+      a.payload.sdpDeclare.serviceNoteId == b.payload.sdpDeclare.serviceNoteId
   of SdpWithdraw:
     check a.payload.sdpWithdraw == b.payload.sdpWithdraw
   of SdpActive:

@@ -41,7 +41,7 @@ suite "core/mantle/operations — declarationId":
       locators: @[MultiAddress.init("/ip4/127.0.0.1/udp/3000/quic-v1").get()],
       providerId: mkProvider(1),
       zkId: frFromBytesLE([byte 25]).get,
-      lockedNoteId: seedNoteId(26),
+      serviceNoteId: seedNoteId(26),
     )
     check declarationId(declaration) == hexToByteArray[32](
       "0x67fa7d1fe7f1391195fdd479bba30dd97c9e6d2e1525436ac2427f2bf8567a0d")
@@ -53,12 +53,12 @@ suite "core/mantle/operations — declarationId":
       locators: @[mkLocator(30303)],
       providerId: mkProvider(1),
       zkId: seedZkId(2),
-      lockedNoteId: seedNoteId(1),
+      serviceNoteId: seedNoteId(1),
     )
     var other = base
     other.locators = @[mkLocator(30304), mkLocator(30305)]
     other.providerId = mkProvider(2)
-    other.lockedNoteId = seedNoteId(9)
+    other.serviceNoteId = seedNoteId(9)
     check declarationId(other) == declarationId(base)
 
 {.pop.}

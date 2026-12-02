@@ -101,7 +101,7 @@ suite "core/mantle/operations":
         locators: @[],
         providerId: default(ProviderId),
         zkId: default(ZkId),
-        lockedNoteId: default(LockedNoteId),
+        serviceNoteId: default(ServiceNoteId),
       )
       wire = encodeSdpDeclare(declare).get
     check:
@@ -158,7 +158,7 @@ suite "core/mantle/operations":
       locators: @[],
       providerId: default(ProviderId),
       zkId: default(ZkId),
-      lockedNoteId: default(NoteId),
+      serviceNoteId: default(NoteId),
     )).opcode == OpSdpDeclare
 
     check createSdpWithdrawOp(WithdrawMessage(
@@ -374,7 +374,7 @@ suite "core/mantle/operations":
         locators: @[MultiAddress.init("/ip4/127.0.0.1/tcp/1234").tryGet()],
         providerId: mkSigner(2),
         zkId: default(ZkId),
-        lockedNoteId: default(LockedNoteId),
+        serviceNoteId: default(ServiceNoteId),
       ))
       # 7. SdpWithdraw
       opSdpWithdraw = createSdpWithdrawOp(WithdrawMessage(

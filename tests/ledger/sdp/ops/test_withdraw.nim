@@ -75,7 +75,7 @@ suite "ledger/sdp/ops/withdraw":
         serviceType: ServiceType.bn,
         locators: @[mkLocator(30303)],
         providerId: mkProvider(17),
-        lockedNoteId: utxo.id,
+        serviceNoteId: utxo.id,
         zkId: ZeroSecretKeyPublicKey,
       )
     var registry = testSdpRegistry()
@@ -93,6 +93,6 @@ suite "ledger/sdp/ops/withdraw":
     check:
       info.withdrawAt == Opt.some(6'u32)
       info.nonce == nonce(3, 7)
-      getLockedNote(applied.state, utxo.id).isSome
+      getServiceNote(applied.state, utxo.id).isSome
 
 {.pop.}

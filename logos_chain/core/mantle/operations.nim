@@ -44,7 +44,7 @@ type
     serviceType*: ServiceType
     locators*: seq[Locator]
     providerId*: ProviderId
-    lockedNoteId*: NoteId
+    serviceNoteId*: ServiceNoteId
     zkId*: ZkId
 
   WithdrawMessage* = object
@@ -208,7 +208,7 @@ func defaultOpForOpcode*(opcode: Opcode): Result[Op, EncodingError] =
       locators: @[],
       providerId: default(ProviderId),
       zkId: default(ZkId),
-      lockedNoteId: default(LockedNoteId),
+      serviceNoteId: default(ServiceNoteId),
     )))
   of OpSdpWithdraw:
     ok(createSdpWithdrawOp(WithdrawMessage(
@@ -247,13 +247,13 @@ func encodeTransfer*(value: TransferPayload): Result[seq[byte], EncodingError] =
   ok(res)
 
 func encodeSdpDeclare*(value: DeclarationMessage): Result[seq[byte], EncodingError] =
-  ## SDPDeclare = ServiceType LocatorCount *Locator ProviderId ZkId LockedNoteId
+  ## SDPDeclare = ServiceType Locators ProviderId ZkId ServiceNoteId
   var res = @[encodeServiceType(value.serviceType)]
   let locs = ?encodeLocators(value.locators)
   res.add(locs)
   res.add(encodeProviderId(value.providerId))
   res.add(encodeZkId(value.zkId))
-  res.add(encodeLockedNoteId(value.lockedNoteId))
+  res.add(encodeServiceNoteId(value.serviceNoteId))
   ok(res)
 
 func declarationId*(declaration: DeclarationMessage): DeclarationId =
@@ -429,7 +429,7 @@ func byteLen*(payload: OpPayload): int =
     for loc in decl.locators:
       locLen += byteLen(loc)
     sizeof(byte) + sizeof(byte) + locLen + sizeof(ProviderId) +
-      sizeof(ZkId) + sizeof(LockedNoteId)
+      sizeof(ZkId) + sizeof(ServiceNoteId)
   of SdpWithdraw:
     SdpWithdrawLen
   of SdpActive:
@@ -463,13 +463,13 @@ func readSdpDeclare(data: openArray[byte], pos: var int): Result[DeclarationMess
     locators.add ?readLocator(data, pos)
   let providerKey = Ed25519PublicKey(data: ?readFixed[EdPublicKeySize](data, pos))
   let zkId = ?decodeFieldElementAt(data, pos)
-  let lockedNoteId = ?decodeFieldElementAt(data, pos)
+  let serviceNoteId = ?decodeFieldElementAt(data, pos)
   ok(DeclarationMessage(
     serviceType: serviceType,
     locators: locators,
     providerId: providerKey,
     zkId: zkId,
-    lockedNoteId: lockedNoteId,
+    serviceNoteId: serviceNoteId,
   ))
 
 func readSdpWithdraw(data: openArray[byte], pos: var int): Result[WithdrawMessage, DecodingError] =
