@@ -351,7 +351,12 @@ func shouldRemember(err: LedgerError): bool =
       LedgerError.DuplicatedVoucherNullifier,
       LedgerError.RewardsRootMismatch,
       LedgerError.InvalidSlot,
-      LedgerError.TotalStakeOverflow:
+      LedgerError.TotalStakeOverflow,
+      LedgerError.PowRewardUnavailable,
+      LedgerError.PowBlockOutsideWindow,
+      LedgerError.PowEpochNonceMismatch,
+      LedgerError.PowTicketAboveTarget,
+      LedgerError.PowTicketClaimed:
     true
 
 func shouldRemember(err: StatelessLedgerError): bool =
