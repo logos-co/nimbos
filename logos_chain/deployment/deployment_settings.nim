@@ -88,7 +88,7 @@ type
     gossipsubProtocol*: string
     genesisState*: GenesisState
 
-  TimeDeploymentSettings* = object
+  TimeDeploymentSettings = object
     slotDuration*: Duration
 
   MempoolDeploymentSettings = object

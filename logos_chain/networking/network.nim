@@ -16,7 +16,7 @@ import
   bincode,
   chronos, chronicles, chronicles/chronos_tools, metrics, results,
   stew/[byteutils, io2],
-  libp2p/[peerinfo, multiaddress, builders],
+  libp2p/[peerinfo, multiaddress, builders, peeraddrpolicy],
   libp2p/protocols/connectivity/autonatv2/server,
   libp2p/protocols/kademlia,
   libp2p/protocols/pubsub/[gossipsub, rpc/message],

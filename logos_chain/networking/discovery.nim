@@ -21,7 +21,7 @@ import
   ./peer_pool,
   ./bootstrap_nodes
 
-export bootstrap_nodes, peeraddrpolicy
+export bootstrap_nodes
 
 const
   KadBootstrapHeartbeatPeriod* = 10.minutes
@@ -46,7 +46,6 @@ proc mountKadProtocol*(
   let
     config = KadDHTConfig.new(addressPolicy = addressPolicy)
     kad = KadDHT.new(sw, rng = rng, codec = codec, config = config)
-  kad.codecs = @[codec]
   sw.mount(kad)
   kad
 

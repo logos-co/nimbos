@@ -178,9 +178,10 @@ suite "P2P stack — protocol negotiation and Identify":
       listener = createLBP2PNode(
         getTestHmacRng(), networkConfig(conf, deployment), getRandomNetKeys()
       ).expect("valid node")
-      dialer = await startTestNode("p2p-kad-deployment", maxPeers = 4)
-    await listener.startListening()
+      dialer = createTestNode("p2p-kad-deployment", maxPeers = 4)
     try:
+      await listener.startListening()
+      await dialer.startListening()
       let conn = await dialer.switch.dial(
         listener.switch.peerInfo.peerId,
         listener.switch.peerInfo.addrs,
@@ -238,15 +239,14 @@ proc initTestLBNode(
     network: LBP2PNode,
     genesis: ValidBlock,
     dataDir: string,
-    mempoolTopic: string = TestMempoolTopic,
-    proposalTopic: string = TestProposalTopic,
 ): LBNode =
   let bp = BlockProcessor.new(initTestChain(genesis))
   bp.start()
   LBNode(
     network: network,
     config: LBNodeConf(dataDirFlag: some(OutDir(dataDir))),
-    eraNetwork: EraNetworkConfig(mempoolTopic: mempoolTopic, proposalTopic: proposalTopic),
+    eraNetwork: EraNetworkConfig(
+      mempoolTopic: TestMempoolTopic, proposalTopic: TestProposalTopic),
     processor: bp,
     lifecycle: ForkChoiceLifecycle.init(bp, dataDir, prolongedBootstrapDuration = chronos.ZeroDuration),
     shutdownEvent: newAsyncEvent()
