@@ -193,6 +193,12 @@ suite "P2P stack — protocol negotiation and Identify":
       await dialer.stop()
       await listener.stop()
 
+  # TODO: add a test for the Identify protocol name of the deployment settings
+  # after the nim-libp2p update that includes vacp2p/nim-libp2p#3263. The
+  # current version sends the constant "ipfs/0.1.0" and ignores
+  # withProtoVersion. The test must check the protoVersion of the Identify
+  # message that the remote peer receives, not the local peerInfo.
+
   asyncTest "Identify exchange: peers report protocol support compatible with NAT / AutoNAT discovery needs":
     let node1 = await startTestNode("p2p-ident-1", maxPeers = 4)
     let node2 = await startTestNode("p2p-ident-2", maxPeers = 4)
