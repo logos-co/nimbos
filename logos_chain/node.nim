@@ -39,7 +39,7 @@ type
   LBNode* = ref object
     network*: LBP2PNode
     config*: LBNodeConf
-    deploymentSettings*: DeploymentSettings
+    eraNetwork*: EraNetworkConfig
     processor*: BlockProcessor
     syncer*: Syncer
     lifecycle*: ForkChoiceLifecycle
@@ -122,7 +122,7 @@ proc init*(
       blockSignature = byteutils.toHex(genesisBlock.signature.data)
 
   let
-    netConfig = networkConfig(config)
+    netConfig = networkConfig(config, deploymentSettings)
     netKeys = rng.loadNetKeys(netConfig).valueOr:
       error "Failed to load network key", err = error
       return Opt.none(LBNode)
@@ -135,23 +135,16 @@ proc init*(
       string(config.dataDir),
       explicitBootstrap = config.bootstrap,
     )
-
-  var nodeSyncer: Syncer = nil
-  if deploymentSettings.network.chainSyncProtocolName.len > 0:
     nodeSyncer = Syncer.init(
       network.switch,
       processor,
-      deploymentSettings.network.chainSyncProtocolName,
+      netConfig.era.chainSyncProtocol,
       peerProvider = proc(): seq[PeerId] = network.connectedPeerIds(),
     )
 
-  if nodeSyncer != nil:
-    info "Syncer configured at node startup",
-      chainSyncProtocol = deploymentSettings.network.chainSyncProtocolName,
-      genesisBlockId = blockId(genesisBlock.header)
-  else:
-    debug "Syncer not configured at node startup",
-      chainSyncProtocol = deploymentSettings.network.chainSyncProtocolName
+  info "Syncer configured at node startup",
+    chainSyncProtocol = netConfig.era.chainSyncProtocol,
+    genesisBlockId = blockId(genesisBlock.header)
 
   # Created last so every earlier failure path has nothing to release.
   let numThreads =
@@ -180,7 +173,7 @@ proc init*(
   ok LBNode(
     network: network,
     config: config,
-    deploymentSettings: deploymentSettings,
+    eraNetwork: netConfig.era,
     processor: processor,
     syncer: nodeSyncer,
     lifecycle: lifecycle,
@@ -239,31 +232,26 @@ proc runOnSecondLoop(node: LBNode): Future[void] {.async: (raises: [CancelledErr
     trace "onSecond task completed", sleepTime, processingTime
 
 proc installMessageValidators(node: LBNode) =
-  let blockTopic = node.deploymentSettings.cryptarchia.gossipsubProtocol
-  if blockTopic.len > 0:
-    node.network.addValidator(blockTopic) do (
-        proposal: Proposal, src: PeerId
-    ) -> ValidationResult:
-      node.processor.processProposal(proposal, src)
-  else:
-    warn "Cryptarchia block gossipsub protocol topic is empty, validator not installed"
+  # The deployment settings validation rejects an empty topic.
+  let
+    blockTopic = node.eraNetwork.proposalTopic
+    mempoolTopic = node.eraNetwork.mempoolTopic
+  node.network.addValidator(blockTopic) do (
+      proposal: Proposal, src: PeerId
+  ) -> ValidationResult:
+    node.processor.processProposal(proposal, src)
 
-  let mempoolTopic = node.deploymentSettings.mempool.pubsubTopic
-  if mempoolTopic.len > 0:
-    node.network.addValidator(mempoolTopic) do (
-        htx: HashedSignedMantleTx, src: PeerId
-    ) -> ValidationResult:
-      node.processor.processTx(htx, src)
-    node.network.subscribe(mempoolTopic, TopicParams.init())
-    debug "Subscribed to mempool gossip topic", topic = mempoolTopic
-  else:
-    warn "Mempool pubsub topic is empty, validator not installed"
+  node.network.addValidator(mempoolTopic) do (
+      htx: HashedSignedMantleTx, src: PeerId
+  ) -> ValidationResult:
+    node.processor.processTx(htx, src)
+  node.network.subscribe(mempoolTopic, TopicParams.init())
+  debug "Subscribed to mempool gossip topic", topic = mempoolTopic
 
 proc subscribeBlockTopic(node: LBNode) =
-  let blockTopic = node.deploymentSettings.cryptarchia.gossipsubProtocol
-  if blockTopic.len > 0:
-    node.network.subscribe(blockTopic, TopicParams.init())
-    debug "Subscribed to block gossip topic", topic = blockTopic
+  let blockTopic = node.eraNetwork.proposalTopic
+  node.network.subscribe(blockTopic, TopicParams.init())
+  debug "Subscribed to block gossip topic", topic = blockTopic
 
 proc stop(node: LBNode) {.async: (raises: []).} =
   await node.processor.stop()
