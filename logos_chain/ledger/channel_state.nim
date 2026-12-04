@@ -116,7 +116,7 @@ func verifyChannelMultiSig(
 func assert_spendable(
     channelNotes: ChannelNotes,
     utxos: UtxoStore,
-    lockedNotes: LockedNotes,
+    serviceNotes: ServiceNotes,
     inputs: openArray[NoteId],
     channel: Opt[ChannelId],
 ): Result[void, LedgerError] =
@@ -125,8 +125,8 @@ func assert_spendable(
   ## Note: Assumes non-empty and unique inputs (no double spend) are verified
   ## statelessly at ingress via `validateMantleTxStateless`.
   for inputId in inputs:
-    if inputId in lockedNotes:
-      return err(LockedNote)
+    if inputId in serviceNotes:
+      return err(ServiceNote)
     if inputId notin utxos:
       return err(InvalidNote)
   let owner = channel.valueOr:
@@ -218,7 +218,7 @@ proc validateChannelDeposit*(
     channels: ChannelStore,
     channelNotes: ChannelNotes,
     cs: CryptarchiaState,
-    lockedNotes: LockedNotes,
+    serviceNotes: ServiceNotes,
     op: ChannelDepositPayload,
     sig: ZkSigProof,
     txHash: Hash32,
@@ -227,7 +227,7 @@ proc validateChannelDeposit*(
   if op.channel notin channels:
     return err(ChannelNotFound)
   ?assert_spendable(
-    channelNotes, cs.utxos, lockedNotes, op.inputs.noteIds, Opt.none(ChannelId))
+    channelNotes, cs.utxos, serviceNotes, op.inputs.noteIds, Opt.none(ChannelId))
 
   var pks = newSeqOfCap[ZkPublicKey](op.inputs.noteIds.len)
   for inputId in op.inputs.noteIds:
@@ -263,7 +263,7 @@ func validateChannelWithdraw*(
     channels: ChannelStore,
     channelNotes: ChannelNotes,
     cs: CryptarchiaState,
-    lockedNotes: LockedNotes,
+    serviceNotes: ServiceNotes,
     op: ChannelWithdrawPayload,
     proof: ChannelMultiSigProof,
     txHash: Hash32,
@@ -272,7 +272,7 @@ func validateChannelWithdraw*(
   let chan = channels.get(op.channel).valueOr:
     return err(ChannelNotFound)
   ?assert_spendable(
-    channelNotes, cs.utxos, lockedNotes, op.inputs.noteIds, Opt.some(op.channel))
+    channelNotes, cs.utxos, serviceNotes, op.inputs.noteIds, Opt.some(op.channel))
   ?verifyChannelMultiSig(
     proof, chan.accreditedKeys, chan.transferThreshold, txHash)
   ok()
@@ -292,7 +292,7 @@ func validateChannelTransfer*(
     channels: ChannelStore,
     channelNotes: ChannelNotes,
     cs: CryptarchiaState,
-    lockedNotes: LockedNotes,
+    serviceNotes: ServiceNotes,
     op: ChannelTransferPayload,
     proof: ChannelMultiSigProof,
     txHash: Hash32,
@@ -307,7 +307,7 @@ func validateChannelTransfer*(
   let chan = channels.get(op.channel).valueOr:
     return err(ChannelNotFound)
   ?assert_spendable(
-    channelNotes, cs.utxos, lockedNotes, op.inputs.noteIds, Opt.some(op.channel))
+    channelNotes, cs.utxos, serviceNotes, op.inputs.noteIds, Opt.some(op.channel))
 
   var inflow: TokenValue = 0
   for inputId in op.inputs.noteIds:

@@ -24,7 +24,7 @@ type
   LedgerError* {.pure.} = enum
     ParentNotFound ## prepareUpdate's parent_id is not in the map
     InvalidNote ## input NoteId not in UtxoStore
-    LockedNote ## input NoteId is locked by SDP
+    ServiceNote ## input NoteId is a service note held by SDP
     InvalidProofOfLeadership ## Proof of Leadership (Cryptarchia) verify failed
     PermanentInvalidTxProof ## Cryptographic proof permanently invalid (e.g. ZkSig Groth16, proof kind mismatch)
     InvalidTxProof ## Transaction proof verification failed against current state (e.g. channel multisig, SDP activity)
@@ -38,14 +38,14 @@ type
     # SDP (Service Declaration Protocol)
     DuplicateDeclaration
     DuplicateProviderId
-    LockedNoteNotFound
+    ServiceNoteNotFound
     InsufficientStake
-    LockedNoteServiceConflict
+    NoteAlreadyUsedForService
     MissingServiceParameters
     DeclarationNotFound
     AlreadyWithdrawn
     InvalidNonce
-    DeclarationNotInLockedNote
+    DeclarationNotInServiceNote
     TargetEpochNotSet ## SDP Active submitted while no target epoch is set
     InvalidEpoch ## op epoch out of range
     UnknownProvider ## activity submitter is not in the target-epoch snapshot

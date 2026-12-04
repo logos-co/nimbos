@@ -141,7 +141,8 @@ suite "core/mantle/tx_types":
             tx: MantleTx(ops: @[createSdpDeclareOp(DeclarationMessage(
               serviceType: ServiceType.bn,
               locators: @[MultiAddress.init("/ip4/127.0.0.1/tcp/1234").get, MultiAddress.init("/ip4/10.0.0.1/tcp/8080").get],
-              providerId: default(ProviderId), zkId: default(ZkId), lockedNoteId: default(LockedNoteId)))]),
+              providerId: default(ProviderId), zkId: default(ZkId),
+              serviceNoteId: default(ServiceNoteId)))]),
             opProofs: @[OpProof(kind: opfSdpDeclare, declarationProof: ZkAndEd25519SigsProof(
               zkSig: DefaultZkSignature, ed25519Sig: DefaultEd25519Signature))])
 

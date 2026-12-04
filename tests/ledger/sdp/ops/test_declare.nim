@@ -24,13 +24,13 @@ suite "ledger/sdp/ops/declare":
         serviceType: ServiceType.bn,
         locators: @[mkLocator(30303)],
         providerId: mkProvider(1),
-        lockedNoteId: utxo.id,
+        serviceNoteId: utxo.id,
         zkId: utxo.note.zkPublicKey,
       )
       registry = testSdpRegistry()
     check execDeclare(registry, declaration, store, 1).isErr
 
-  test "tryApplySdpDeclare rejects missing locked note and insufficient stake":
+  test "tryApplySdpDeclare rejects missing service note and insufficient stake":
     let utxo = mkUtxo(value = 99, pkSeed = 3)
     var store = UtxoStore.init()
     store = store.insert(utxo.id, utxo).store
@@ -39,7 +39,7 @@ suite "ledger/sdp/ops/declare":
         serviceType: ServiceType.bn,
         locators: @[mkLocator(30303)],
         providerId: mkProvider(1),
-        lockedNoteId: utxo.id,
+        serviceNoteId: utxo.id,
         zkId: utxo.note.zkPublicKey,
       )
       registry = testSdpRegistry()
@@ -48,9 +48,9 @@ suite "ledger/sdp/ops/declare":
     check lowStake.error == InsufficientStake
 
     var missingNote = declaration
-    missingNote.lockedNoteId = frFromBytesLE([byte(99)]).get
+    missingNote.serviceNoteId = frFromBytesLE([byte(99)]).get
     let noNote = execDeclare(registry, missingNote, store, 1)
-    check noNote.error == LockedNoteNotFound
+    check noNote.error == ServiceNoteNotFound
 
   test "validateSdpDeclareState accepts a note exactly at the threshold":
     # Pins `>=`: a strict comparison against the threshold fails this.
@@ -62,7 +62,7 @@ suite "ledger/sdp/ops/declare":
         serviceType: ServiceType.bn,
         locators: @[mkLocator(30303)],
         providerId: mkProvider(1),
-        lockedNoteId: utxo.id,
+        serviceNoteId: utxo.id,
         zkId: mkZkPubKey(9),
       )
       notePk = validateSdpDeclareState(
@@ -78,7 +78,7 @@ suite "ledger/sdp/ops/declare":
         serviceType: ServiceType.bn,
         locators: @[mkLocator(30303)],
         providerId: mkProvider(1),
-        lockedNoteId: utxo.id,
+        serviceNoteId: utxo.id,
         zkId: utxo.note.zkPublicKey,
       )
       channelNotes = ChannelNotes.init()
@@ -95,7 +95,7 @@ suite "ledger/sdp/ops/declare":
         serviceType: ServiceType.bn,
         locators: @[mkLocator(30303)],
         providerId: mkProvider(4),
-        lockedNoteId: utxo.id,
+        serviceNoteId: utxo.id,
         zkId: utxo.note.zkPublicKey,
       )
       registry = applySdpDeclare(testSdpRegistry(), declaration, 10).expect(
@@ -106,7 +106,7 @@ suite "ledger/sdp/ops/declare":
       info.active.isNone
       info.withdrawAt.isNone
       info.nonce == nonce(10, 0)
-      getLockedNote(registry.state, utxo.id).isSome
+      getServiceNote(registry.state, utxo.id).isSome
 
   test "tryApplySdpDeclare rejects a zk_id already bound in the service":
     # Fails if the declaration ID holds the provider or the locators.
@@ -118,7 +118,7 @@ suite "ledger/sdp/ops/declare":
         serviceType: ServiceType.bn,
         locators: @[mkLocator(30304)],
         providerId: mkProvider(8),
-        lockedNoteId: utxo.id,
+        serviceNoteId: utxo.id,
         zkId: seeded.declaration.zkId,
       )
       declareResult = execDeclare(seeded.registry, declaration2, store, 11)
@@ -133,7 +133,7 @@ suite "ledger/sdp/ops/declare":
         serviceType: ServiceType.bn,
         locators: @[mkLocator(30304)],
         providerId: seeded.declaration.providerId,
-        lockedNoteId: utxo.id,
+        serviceNoteId: utxo.id,
         zkId: utxo.note.zkPublicKey,
       )
       declareResult = execDeclare(seeded.registry, declaration2, store, 1)

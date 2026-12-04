@@ -102,7 +102,7 @@ suite "chain/epoch wiring (devnet deployment settings)":
       # One Blend provider, declared on a ceremony note the Transfer created.
       state.sdp.state.declarations.len == 1
     for info in state.sdp.state.declarations.values:
-      check state.latestUtxos.get(info.lockedNoteId).isSome
+      check state.latestUtxos.get(info.serviceNoteId).isSome
 
   test "Chain.init wires ledger, epoch state and clock from settings":
     let

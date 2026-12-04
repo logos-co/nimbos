@@ -31,7 +31,7 @@ proc seedBlendTarget(): BlendTarget =
       serviceType: ServiceType.bn,
       locators: @[mkLocator(30304)],
       providerId: providerId,
-      lockedNoteId: default(NoteId),
+      serviceNoteId: default(NoteId),
       zkId: mkRealZkPubKey(1))
   var registry = testSdpRegistry()
   let declId = installTestDeclaration(registry, declaration, 1)

@@ -393,7 +393,7 @@ func parseGenesisOpPayload(
         return err("deployment-settings: missing SDP declare fields at " & path)
       zkIdNode = yamlGetPathNode(payload, ["zk_id"]).valueOr:
         return err("deployment-settings: missing SDP declare fields at " & path)
-      lockedNode = yamlGetPathNode(payload, ["locked_note_id"]).valueOr:
+      serviceNoteNode = yamlGetPathNode(payload, ["service_note_id"]).valueOr:
         return err("deployment-settings: missing SDP declare fields at " & path)
     if serviceTypeNode.kind != yScalar:
       return err("deployment-settings: service_type must be scalar at " & path & ".service_type")
@@ -418,7 +418,7 @@ func parseGenesisOpPayload(
       locators: locators,
       providerId: ? parseEd25519PublicKeyNode(providerIdNode, path & ".provider_id"),
       zkId: ? parseFieldElementNode(zkIdNode, path & ".zk_id"),
-      lockedNoteId: ? parseFieldElementNode(lockedNode, path & ".locked_note_id"),
+      serviceNoteId: ? parseFieldElementNode(serviceNoteNode, path & ".service_note_id"),
     )))
   else:
     let defOp = defaultOpForOpcode(opcode).valueOr:
