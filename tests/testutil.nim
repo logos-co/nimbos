@@ -97,9 +97,10 @@ proc summarizeLongTests*(name: string) =
     raiseAssert getCurrentExceptionMsg()
 
 const
-  TestLoopbackIp = parseIpAddress("127.0.0.1")
+  TestLoopbackIp* = parseIpAddress("127.0.0.1")
   TestQuicAnyPort = Port(0)
   TestKadProtocolName* = "/logos-blockchain-test/kad/1.0.0"
+  TestIdentifyProtocolName* = "/logos-blockchain-test/identify"
 
 template loopbackQuicMultiAddr(port: Port): string =
   "/ip4/" & $TestLoopbackIp & "/udp/" & $port & "/quic-v1"
@@ -148,6 +149,7 @@ proc createTestNode*(
     bootstrapNodes: bootstrapNodes,
     bootstrapTimeout: bootstrapTimeout,
     kadProtocolName: TestKadProtocolName,
+    identifyProtocolName: TestIdentifyProtocolName,
   )
   createLBP2PNode(getTestHmacRng(), conf, getRandomNetKeys()).expect("valid test node")
 
@@ -179,6 +181,7 @@ proc startQuicTestSwitch*(
     keys: KeyPair = getRandomNetKeys(),
     port: Port = TestQuicAnyPort,
     maxConnections: int = 8,
+    protoVersion: string = TestIdentifyProtocolName,
 ): Future[Switch] {.async.} =
   let sw = SwitchBuilder
     .new()
@@ -188,6 +191,7 @@ proc startQuicTestSwitch*(
     .withQuicTransport()
     .withMaxConnections(maxConnections)
     .withPrivateKey(keys.seckey)
+    .withProtoVersion(protoVersion)
     .build()
   await sw.start()
   sw
