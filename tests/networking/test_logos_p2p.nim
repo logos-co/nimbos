@@ -32,11 +32,26 @@ const
   autonatV2DialBackProto = $AutonatV2Codec.DialBack
   TestMempoolTopic = "/logos-blockchain-test/mempool/1.0.0"
   TestProposalTopic = "/logos-blockchain-test/cryptarchia/1.0.0"
+  OtherIdentifyProtocolName = "/logos-blockchain-other-deployment/identify"
 
 func autonatV2ClientOf(node: LBP2PNode): AutonatV2Client =
   let i = node.switch.ms.handlers.findIt(it.protocol.codec == autonatV2DialBackProto)
   doAssert i >= 0, "AutonatV2Client not mounted on LBP2PNode"
   AutonatV2Client(node.switch.ms.handlers[i].protocol)
+
+proc createDeploymentNode(kadName, identifyName: string): LBP2PNode =
+  var deployment: DeploymentSettings
+  deployment.network.kademliaProtocolName = kadName
+  deployment.network.identifyProtocolName = identifyName
+  let conf = LBNodeConf(
+    cmd: BNStartUpCmd.lbNode,
+    logosNetwork: LogosNetworkKind.Testnet,
+    listenAddress: some(TestLoopbackIp),
+    maxPeers: 4,
+  )
+  createLBP2PNode(
+    getTestHmacRng(), networkConfig(conf, deployment), getRandomNetKeys()
+  ).expect("valid node")
 
 suite "P2P stack — transport and reachability (Logos Chain / libp2p spec)":
   asyncTest "QUIC quic-v1 listen: switch binds and accepts on configured listen multiaddr":
@@ -166,18 +181,8 @@ suite "P2P stack — protocol negotiation and Identify":
     # The dial fails if the listener mounts a name that the --network option
     # selects, and not the name of the deployment settings.
     const deploymentKadName = "/logos-blockchain-test-deployment/kad/1.0.0"
-    var deployment: DeploymentSettings
-    deployment.network.kademliaProtocolName = deploymentKadName
     let
-      conf = LBNodeConf(
-        cmd: BNStartUpCmd.lbNode,
-        logosNetwork: LogosNetworkKind.Testnet,
-        listenAddress: some(parseIpAddress("127.0.0.1")),
-        maxPeers: 4,
-      )
-      listener = createLBP2PNode(
-        getTestHmacRng(), networkConfig(conf, deployment), getRandomNetKeys()
-      ).expect("valid node")
+      listener = createDeploymentNode(deploymentKadName, TestIdentifyProtocolName)
       dialer = createTestNode("p2p-kad-deployment", maxPeers = 4)
     try:
       await listener.startListening()
@@ -193,11 +198,79 @@ suite "P2P stack — protocol negotiation and Identify":
       await dialer.stop()
       await listener.stop()
 
-  # TODO: add a test for the Identify protocol name of the deployment settings
-  # after the nim-libp2p update that includes vacp2p/nim-libp2p#3263. The
-  # current version sends the constant "ipfs/0.1.0" and ignores
-  # withProtoVersion. The test must check the protoVersion of the Identify
-  # message that the remote peer receives, not the local peerInfo.
+  asyncTest "Identify: peers send the configured protocol name and admit each other":
+    const deploymentIdentifyName = "/logos-blockchain-test-deployment/identify"
+    let
+      listener = createDeploymentNode(TestKadProtocolName, deploymentIdentifyName)
+      dialer = createDeploymentNode(TestKadProtocolName, deploymentIdentifyName)
+    try:
+      await listener.startListening()
+      await dialer.startListening()
+      let
+        listenerPid = listener.switch.peerInfo.peerId
+        dialerPid = dialer.switch.peerInfo.peerId
+      await dialer.switch.connect(
+        listenerPid, listener.switch.peerInfo.addrs, forceDial = true)
+      # Fails if the deployment name does not reach the remote peer, or if a
+      # matching peer is not admitted on either side.
+      check:
+        waitUntil(dialer.peerPool.hasPeer(listenerPid))
+        waitUntil(listener.peerPool.hasPeer(dialerPid))
+        dialer.switch.peerStore[ProtoVersionBook][listenerPid] == deploymentIdentifyName
+        listener.switch.peerStore[ProtoVersionBook][dialerPid] == deploymentIdentifyName
+    finally:
+      await dialer.stop()
+      await listener.stop()
+
+  asyncTest "Identify: a node rejects an inbound peer with a different Identify protocol name":
+    # Fails if the node admits an inbound peer without the Identify check. The
+    # plain switch does no check, so only the node can close the link; the
+    # switch can learn late that the QUIC session closed, so check the node.
+    let node = await startTestNode("p2p-identify-inbound-mismatch", maxPeers = 4)
+    var sw: Switch = nil
+    try:
+      sw = await startQuicTestSwitch(protoVersion = OtherIdentifyProtocolName)
+      let
+        nodePid = node.switch.peerInfo.peerId
+        swPid = sw.peerInfo.peerId
+      try:
+        await sw.connect(nodePid, node.switch.peerInfo.addrs, forceDial = true)
+      except DialFailedError:
+        discard # the node can close the link before the switch's Identify ends
+      # The node's Identify of the switch completed, so the check closed the
+      # link, not an Identify failure.
+      check:
+        waitUntil(not node.switch.isConnected(swPid))
+        node.switch.peerStore[ProtoBook][swPid].len > 0
+        node.seenTableContains(swPid)
+        not node.peerPool.hasPeer(swPid)
+    finally:
+      if not sw.isNil:
+        await sw.stop()
+      await node.stop()
+
+  asyncTest "Identify: a node rejects an outbound peer with a different Identify protocol name":
+    # Fails if connectViaConnQueue reports a connected peer that the Identify
+    # check did not admit.
+    let node = await startTestNode("p2p-identify-outbound-mismatch", maxPeers = 4)
+    var sw: Switch = nil
+    try:
+      await node.start()
+      sw = await startQuicTestSwitch(protoVersion = OtherIdentifyProtocolName)
+      let swPid = sw.peerInfo.peerId
+      check:
+        not await connectViaConnQueue(
+          node, PeerAddr(peerId: swPid, addrs: sw.peerInfo.addrs),
+          alwaysAllowPeer, 3.seconds)
+        waitUntil(not node.switch.isConnected(swPid))
+        # Identify completed, so the check failed the dial, not the transport.
+        node.switch.peerStore[ProtoBook][swPid].len > 0
+        node.seenTableContains(swPid)
+        not node.peerPool.hasPeer(swPid)
+    finally:
+      if not sw.isNil:
+        await sw.stop()
+      await node.stop()
 
   asyncTest "Identify exchange: peers report protocol support compatible with NAT / AutoNAT discovery needs":
     let node1 = await startTestNode("p2p-ident-1", maxPeers = 4)
