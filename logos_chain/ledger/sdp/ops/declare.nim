@@ -27,17 +27,17 @@ func validateSdpDeclareState*(
 ): Result[ZkPublicKey, LedgerError] =
   ## State checks for SdpDeclare; returns the service note's public key for
   ## the proof step.
-  if lockedNoteHasService(state, declaration.lockedNoteId, declaration.serviceType):
-    return err(LockedNoteServiceConflict)
+  if serviceNoteHasService(state, declaration.serviceNoteId, declaration.serviceType):
+    return err(NoteAlreadyUsedForService)
 
   # Channel notes back their channel's bridged funds; they may participate in
   # PoS but never serve as service-declaration collateral.
-  if channelNotes.isChannelNote(declaration.lockedNoteId):
+  if channelNotes.isChannelNote(declaration.serviceNoteId):
     return err(ChannelNoteSpend)
 
   let
-    utxo = utxos.get(declaration.lockedNoteId).valueOr:
-      return err(LockedNoteNotFound)
+    utxo = utxos.get(declaration.serviceNoteId).valueOr:
+      return err(ServiceNoteNotFound)
     note = utxo.note
 
   if note.value < minStake:
@@ -61,9 +61,9 @@ proc applySdpDeclare*(
     return err(MissingServiceParameters)
   let declarationId = declarationId(declaration)
   registry.state = insertDeclaration(
-    addDeclarationToLockedNote(
+    addDeclarationToServiceNote(
       registry.state,
-      declaration.lockedNoteId,
+      declaration.serviceNoteId,
       declarationId,
     ),
     declarationId,
@@ -72,7 +72,7 @@ proc applySdpDeclare*(
       locators: declaration.locators,
       providerId: declaration.providerId,
       zkId: declaration.zkId,
-      lockedNoteId: declaration.lockedNoteId,
+      serviceNoteId: declaration.serviceNoteId,
       created: epoch,
       active: Opt.none(EpochNumber),
       withdrawAt: Opt.none(EpochNumber),

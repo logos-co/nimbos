@@ -63,7 +63,7 @@ suite "core/mantle/tx_hashing":
         serviceType: ServiceType.bn,
         locators: @[],
         providerId: mkProvider(1),
-        lockedNoteId: id(utxo),
+        serviceNoteId: id(utxo),
         zkId: utxo.note.zkPublicKey,
       )
     check:
@@ -72,7 +72,7 @@ suite "core/mantle/tx_hashing":
         serviceType: declare.serviceType,
         locators: declare.locators,
         providerId: declare.providerId,
-        lockedNoteId: id(otherUtxo),
+        serviceNoteId: id(otherUtxo),
         zkId: declare.zkId,
       )).get
 

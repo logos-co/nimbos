@@ -318,7 +318,7 @@ suite "tryApplyTx — happy path (Rust-generated fixture)":
       serviceType: ServiceType.bn,
       locators: @[],
       providerId: mkProvider(8),
-      lockedNoteId: lockedElsewhere.id,
+      serviceNoteId: lockedElsewhere.id,
       zkId: lockedElsewhere.note.zkPublicKey,
     )
     discard installTestDeclaration(s0.sdp, declaration, epoch = 1)
@@ -546,7 +546,7 @@ suite "tryApplyTx — SDP":
       serviceType: ServiceType.bn,
       locators: @[],
       providerId: mkProvider(1),
-      lockedNoteId: input.id,
+      serviceNoteId: input.id,
       zkId: input.note.zkPublicKey,
     )
     let declId = installTestDeclaration(state.sdp, declaration, epoch = 1)
@@ -557,10 +557,9 @@ suite "tryApplyTx — SDP":
       outputs: Outputs(notes: @[mkNote(200, pkSeed = 2)]),
     )
     let locked = state.cryptarchiaLedger.applyTransferState(
-      state.sdp.state.lockedNotes, state.mantleLedger.channelNotes, spendOp,
+      state.sdp.state.serviceNotes, state.mantleLedger.channelNotes, spendOp,
     )
-    check locked.isErr
-    check locked.error == LedgerError.LockedNote
+    check locked.error == LedgerError.ServiceNote
 
     let withdraw = WithdrawMessage(
       declarationId: declId,
@@ -569,13 +568,13 @@ suite "tryApplyTx — SDP":
     installTestWithdraw(state.sdp, withdraw, withdrawAt = 5)
     state.sdp.state = finalizeWithdrawals(state.sdp.state, 5)
     let stillLocked = state.cryptarchiaLedger.applyTransferState(
-      state.sdp.state.lockedNotes, state.mantleLedger.channelNotes, spendOp,
+      state.sdp.state.serviceNotes, state.mantleLedger.channelNotes, spendOp,
     )
     check stillLocked.isErr
 
     state.sdp.state = finalizeWithdrawals(state.sdp.state, 6)
     let unlocked = state.cryptarchiaLedger.applyTransferState(
-      state.sdp.state.lockedNotes, state.mantleLedger.channelNotes, spendOp,
+      state.sdp.state.serviceNotes, state.mantleLedger.channelNotes, spendOp,
     )
     check unlocked.isOk
 
@@ -594,14 +593,14 @@ suite "ledger — sdp withdrawal through the epoch boundary":
         serviceType: ServiceType.bn,
         locators: @[],
         providerId: mkProvider(1),
-        lockedNoteId: noteA.id,
+        serviceNoteId: noteA.id,
         zkId: noteA.note.zkPublicKey,
       )
       declarationB = DeclarationMessage(
         serviceType: ServiceType.bn,
         locators: @[],
         providerId: mkProvider(2),
-        lockedNoteId: noteB.id,
+        serviceNoteId: noteB.id,
         zkId: noteB.note.zkPublicKey,
       )
     var s = LedgerState.fromUtxos(
@@ -651,7 +650,7 @@ suite "ledger — sdp withdrawal through the epoch boundary":
       note: Note(value: 1000, zkPublicKey: declarationA.zkId))
     check s.latestUtxos.contains(reward.id)
     check getDeclaration(s.sdp.state, declIdA).isNone
-    check getLockedNote(s.sdp.state, noteA.id).isNone
+    check getServiceNote(s.sdp.state, noteA.id).isNone
     check getDeclaration(s.sdp.state, declIdB).isSome
 
   test "prepareUpdate commits registry state from parent":
@@ -661,7 +660,7 @@ suite "ledger — sdp withdrawal through the epoch boundary":
       serviceType: ServiceType.bn,
       locators: @[],
       providerId: mkProvider(3),
-      lockedNoteId: input.id,
+      serviceNoteId: input.id,
       zkId: input.note.zkPublicKey,
     )
     discard installTestDeclaration(parent.sdp, declaration, epoch = 1)

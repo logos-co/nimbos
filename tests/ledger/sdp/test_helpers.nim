@@ -222,7 +222,7 @@ proc seedDeclaration*(
     serviceType: ServiceType.bn,
     locators: @[mkLocator(30303)],
     providerId: mkProvider(pkSeed),
-    lockedNoteId: utxo.id,
+    serviceNoteId: utxo.id,
     zkId: utxo.note.zkPublicKey,
   )
   var registry = testSdpRegistry()

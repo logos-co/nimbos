@@ -33,13 +33,13 @@ proc validateSdpWithdraw(
   if epoch > high(EpochNumber) - SnapshotFinalizationDelay:
     return err(InvalidEpoch)
   let
-    noteId = declareInfo.lockedNoteId
-    lockedNote = getLockedNote(state, noteId).valueOr:
-      return err(LockedNoteNotFound)
-  if withdraw.declarationId notin lockedNote:
-    return err(DeclarationNotInLockedNote)
+    noteId = declareInfo.serviceNoteId
+    serviceNote = getServiceNote(state, noteId).valueOr:
+      return err(ServiceNoteNotFound)
+  if withdraw.declarationId notin serviceNote:
+    return err(DeclarationNotInServiceNote)
   let utxo = utxos.get(noteId).valueOr:
-    return err(LockedNoteNotFound)
+    return err(ServiceNoteNotFound)
   ?verifyZkSig(proof, txHash, [utxo.note.zkPublicKey, declareInfo.zkId])
   ok(declareInfo)
 

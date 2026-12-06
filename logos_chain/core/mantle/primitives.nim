@@ -82,7 +82,7 @@ type
 
   ProviderId* = Ed25519PublicKey
   ZkId* = ZkPublicKey
-  LockedNoteId* = NoteId
+  ServiceNoteId* = NoteId
   Signer* = Ed25519PublicKey
 
   SignatureCount* = uint16
@@ -133,8 +133,8 @@ func encodeNoteId(value: NoteId): array[32, byte] =
   ## NoteId = FieldElement
   encodeFieldElement(value)
 
-func encodeLockedNoteId*(value: LockedNoteId): array[32, byte] =
-  ## LockedNoteId = NoteId
+func encodeServiceNoteId*(value: ServiceNoteId): array[32, byte] =
+  ## ServiceNoteId = NoteId
   encodeNoteId(value)
 
 func encodeRewardsRoot*(value: RewardsRoot): array[32, byte] =

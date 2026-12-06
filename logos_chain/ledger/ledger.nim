@@ -107,7 +107,7 @@ proc fromGenesis*(
       feeMarket: FeeMarket.init())
     total = 0'u64
   let r = ?s.cryptarchiaLedger.applyTransferState(
-    s.sdp.state.lockedNotes, s.mantleLedger.channelNotes, transfer)
+    s.sdp.state.serviceNotes, s.mantleLedger.channelNotes, transfer)
   s.cryptarchiaLedger = r.state
   for note in transfer.outputs.notes:
     ?total.addStake(note, cfg.faucetPk)
@@ -253,7 +253,7 @@ proc tryApplyTx*(
     of Transfer:
       let r =
         ?s.cryptarchiaLedger.tryApplyTransfer(
-          s.sdp.state.lockedNotes, s.mantleLedger.channelNotes,
+          s.sdp.state.serviceNotes, s.mantleLedger.channelNotes,
           op.payload.transfer, proof.transferProof, tx.hash,
         )
       s.cryptarchiaLedger = r.state
@@ -296,7 +296,7 @@ proc tryApplyTx*(
       )
     of ChannelDeposit:
       let r = ?s.mantleLedger.tryApplyChannelDeposit(
-        s.cryptarchiaLedger, s.sdp.state.lockedNotes,
+        s.cryptarchiaLedger, s.sdp.state.serviceNotes,
         op.payload.channelDeposit, proof.channelDepositProof, tx.hash,
       )
       # Field-wise update: a whole-object constructor would reset omitted fields.
@@ -304,12 +304,12 @@ proc tryApplyTx*(
       s.mantleLedger = r.ms
     of ChannelWithdraw:
       s.mantleLedger = ?s.mantleLedger.tryApplyChannelWithdraw(
-        s.cryptarchiaLedger, s.sdp.state.lockedNotes,
+        s.cryptarchiaLedger, s.sdp.state.serviceNotes,
         op.payload.channelWithdraw, proof.channelWithdrawOpProof, tx.hash,
       )
     of ChannelTransfer:
       let r = ?s.mantleLedger.tryApplyChannelTransfer(
-        s.cryptarchiaLedger, s.sdp.state.lockedNotes,
+        s.cryptarchiaLedger, s.sdp.state.serviceNotes,
         op.payload.channelTransfer, proof.channelTransferOpProof, tx.hash,
       )
       s.cryptarchiaLedger = r.cs
