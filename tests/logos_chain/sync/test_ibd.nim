@@ -44,10 +44,23 @@ proc framedBlockResp(blk: ValidBlock): seq[byte] =
   except BincodeError as exc:
     raiseAssert exc.msg
 
+proc awaitRemoteReset(
+    conn: Connection, resetEvent: AsyncEvent
+) {.async: (raises: [CancelledError]).} =
+  let pad = newSeq[byte](64 * 1024)
+  try:
+    while true:
+      await conn.write(pad)
+  except LPStreamResetError:
+    resetEvent.fire()
+  except LPStreamError:
+    discard
+
 proc mountStaticBatchServer(
     sw: Switch,
     blks: openArray[ValidBlock],
     onStream: proc() {.gcsafe, raises: [].} = nil,
+    onReset: AsyncEvent = nil,
 ) {.raises: [LPError].} =
   var frames = newSeqOfCap[seq[byte]](blks.len + 1)
   try:
@@ -70,8 +83,14 @@ proc mountStaticBatchServer(
       try:
         for frame in frames:
           await writeCryptarchiaFramed(conn, frame)
+      except LPStreamResetError:
+        if onReset != nil:
+          onReset.fire()
+        return
       except LPStreamError:
-        discard
+        return
+      if onReset != nil:
+        await awaitRemoteReset(conn, onReset)
   )
   lp.started = true
   sw.mount(lp)
@@ -178,15 +197,22 @@ suite "sync/initial_block_download (download blocks)":
   asyncTest "downloadBlocks aborts without looping when peer repeats already-applied blocks":
     let
       genesis = testGenesisBlock()
-      gid = blockId(genesis.header)
-      b1 = childValidBlock(genesis.header, gid, SlotNumber(1), [])
       clientChain = initTestChain(genesis)
-    check seedValidBlock(clientChain, b1)
-    var streams = 0
+    var
+      blks = newSeqOfCap[ValidBlock](MaxRequestBlocks)
+      parentHdr = genesis.header
+      parentId = blockId(parentHdr)
+      streams = 0
+    for slot in 1 .. MaxRequestBlocks:
+      let blk = childValidBlock(parentHdr, parentId, SlotNumber(slot.uint64), [])
+      check seedValidBlock(clientChain, blk)
+      blks.add(blk)
+      parentHdr = blk.header
+      parentId = blockId(blk.header)
     withSwitches:
       let (server, client) = (startSwitch(), startSwitch())
       mountStaticBatchServer(
-        server, [b1], proc() {.gcsafe, raises: [].} = inc streams)
+        server, blks, proc() {.gcsafe, raises: [].} = inc streams)
       withClientSyncerOn(client, clientChain, peerProvider(server.peerInfo.peerId)):
         await client.connect(server.peerInfo.peerId, server.peerInfo.addrs, forceDial = true)
         check:
@@ -390,18 +416,19 @@ suite "sync/initial_block_download (download blocks)":
       streamProto = LPProtocol.new(
         codecs = @[testChainSyncProtocol],
         handler = proc(conn: Connection, proto: string) {.async: (raises: [CancelledError]).} =
+          defer:
+            await noCancel conn.close()
           if (await readCryptarchiaPrefixedInner(conn)).isNone:
             return
           try:
             await writeCryptarchiaFramed(conn, b1Frame)
             await writeCryptarchiaFramed(conn, badFrame)
-            while true:
-              await sleepAsync(5.milliseconds)
-              await writeCryptarchiaFramed(conn, badFrame)
           except LPStreamResetError:
             streamReset.fire()
+            return
           except LPStreamError:
-            discard
+            return
+          await awaitRemoteReset(conn, streamReset)
       )
     streamProto.started = true
     withSwitches:
@@ -478,6 +505,87 @@ suite "sync/initial_block_download (download blocks)":
           batch2Additional == @[b1id]
           clientChain.consensus.canonicalTip.id == clientForkTip
           clientChain.consensus.hasBlock(b2id)
+
+  asyncTest "openWinningStream rejects fast invalid, unanchored, or stale peers without dropping honest stream":
+    let
+      genesis = testGenesisBlock()
+      gid = blockId(genesis.header)
+      b1 = childValidBlock(genesis.header, gid, SlotNumber(1), [])
+      b1Blk = childBlock(genesis.header, gid, SlotNumber(1), [])
+      b1id = blockId(b1.header)
+      b2 = childValidBlock(b1.header, b1id, SlotNumber(2), [])
+      b2id = blockId(b2.header)
+      b3 = childValidBlock(b2.header, b2id, SlotNumber(3), [])
+      badSigB2 = mkChildValidBlock(b1.header, b1id, SlotNumber(2))
+      badSlotB2 = childValidBlock(b1.header, b1id, SlotNumber(1), [])
+      b1Frame = framedBlockResp(b1)
+      b2Frame = framedBlockResp(b2)
+      clientChain = initTestChain(genesis)
+      stallGate = Future[void].Raising([CancelledError]).init("test.griefStallGate")
+      badSigRejected = newAsyncEvent()
+      badSlotRejected = newAsyncEvent()
+      unanchoredRejected = newAsyncEvent()
+      belowLibRejected = newAsyncEvent()
+      staleRejected = newAsyncEvent()
+      honestProto = LPProtocol.new(
+        codecs = @[testChainSyncProtocol],
+        handler = proc(conn: Connection, proto: string) {.async: (raises: [CancelledError]).} =
+          defer:
+            await noCancel conn.close()
+          if (await readCryptarchiaPrefixedInner(conn)).isNone:
+            return
+          doAssert await badSigRejected.wait().withTimeout(2.seconds)
+          doAssert await badSlotRejected.wait().withTimeout(2.seconds)
+          doAssert await unanchoredRejected.wait().withTimeout(2.seconds)
+          doAssert await belowLibRejected.wait().withTimeout(2.seconds)
+          doAssert await staleRejected.wait().withTimeout(2.seconds)
+          try:
+            await writeCryptarchiaFramed(conn, b1Frame)
+            await writeCryptarchiaFramed(conn, b2Frame)
+          except LPStreamError:
+            discard
+      )
+    defer:
+      stallGate.cancelSoon()
+    honestProto.started = true
+    withSwitches:
+      let (
+        badSigPeer, badSlotPeer, unanchoredPeer, belowLibPeer,
+        stalePeer, stalledPeer, honestPeer, client,
+      ) = (
+        startSwitch(), startSwitch(), startSwitch(), startSwitch(),
+        startSwitch(), startSwitch(), startSwitch(), startSwitch(),
+      )
+      mountStaticBatchServer(badSigPeer, [badSigB2], onReset = badSigRejected)
+      mountStaticBatchServer(badSlotPeer, [badSlotB2], onReset = badSlotRejected)
+      mountStaticBatchServer(unanchoredPeer, [b3], onReset = unanchoredRejected)
+      mountStaticBatchServer(belowLibPeer, [genesis, b1], onReset = belowLibRejected)
+      mountStaticBatchServer(stalePeer, [b1], onReset = staleRejected)
+      mountStalledServer(stalledPeer, stallGate)
+      honestPeer.mount(honestProto)
+      withClientSyncerOn(
+        client,
+        clientChain,
+        peerProvider(
+          badSigPeer.peerInfo.peerId,
+          badSlotPeer.peerInfo.peerId,
+          unanchoredPeer.peerInfo.peerId,
+          belowLibPeer.peerInfo.peerId,
+          stalePeer.peerInfo.peerId,
+          stalledPeer.peerInfo.peerId,
+          honestPeer.peerInfo.peerId,
+        ),
+      ):
+        for peer in [
+          badSigPeer, badSlotPeer, unanchoredPeer, belowLibPeer,
+          stalePeer, stalledPeer, honestPeer,
+        ]:
+          await client.connect(peer.peerInfo.peerId, peer.peerInfo.addrs, forceDial = true)
+        check:
+          (await clientSyncer.processor.addBlock(b1Blk, b1id)).isOk
+          await downloadBlocks(clientSyncer, b2id)
+          not stallGate.finished
+          clientChain.consensus.canonicalTip.id == b2id
 
 suite "sync/initial_block_download (GetTip)":
   asyncTest "sendGetTipRequest round-trips over mounted sync handler":

@@ -227,10 +227,20 @@ proc readDownloadFrame(
     ok(Opt.some(blk))
 
 type
-  OpenedDownloadStream = object
+  ProbeAction {.pure.} = enum
+    Skip
+    Accept
+    Reject
+
+  ProbedDownloadStream = object
     peer: PeerId
     conn: Connection
     firstBlock: Block
+
+  OpenedDownloadStream = object
+    peer: PeerId
+    conn: Connection
+    firstBlockId: BlockId
 
 proc selectDownloadPeers*(syncer: Syncer): seq[PeerId] =
   if syncer.sw == nil or syncer.sw.rng == nil or syncer.sw.peerStore.isNil or
@@ -250,51 +260,60 @@ proc selectDownloadPeers*(syncer: Syncer): seq[PeerId] =
   peers.add(syncer.sw.rng.pick(discEligible, MaxDiscoveredPeersPerDownload).valueOr(@[]))
   peers
 
+func classifyProbedBlock(
+    syncer: Syncer,
+    blk: Block,
+    prevId: BlockId,
+    blocksRead: int,
+): (ProbeAction, BlockId) =
+  if blocksRead > 0 and blk.header.parentBlock != prevId:
+    return (ProbeAction.Reject, default(BlockId))
+  let
+    id = blockId(blk.header)
+    h = syncer.consensus.blockHeight(id).valueOr:
+      let action =
+        if syncer.processor.ledger.hasState(blk.header.parentBlock): ProbeAction.Accept
+        else: ProbeAction.Reject
+      return (action, id)
+  if h <= syncer.consensus.latestImmutable.height:
+    return (ProbeAction.Reject, id)
+  if blocksRead + 1 == MaxRequestBlocks:
+    return (ProbeAction.Accept, id)
+  (ProbeAction.Skip, id)
+
 proc probeDownloadPeer(
     syncer: Syncer,
     peer: PeerId,
     framedReq: seq[byte],
     streamTimeout: Duration,
-): Future[Opt[OpenedDownloadStream]] {.async: (raises: [CancelledError]).} =
+): Future[Opt[ProbedDownloadStream]] {.async: (raises: [CancelledError]).} =
   let conn = (await openDownloadStream(syncer, peer, framedReq, streamTimeout)).valueOr:
-    return Opt.none(OpenedDownloadStream)
-  var keepOpen = false
+    return Opt.none(ProbedDownloadStream)
+  var
+    keepOpen = false
+    blocksRead = 0
+    prevId: BlockId
   defer:
     if not keepOpen:
       await noCancel conn.reset()
-  let
-    blkOpt = (await readDownloadFrame(conn, peer, 0, streamTimeout)).valueOr:
-      return Opt.none(OpenedDownloadStream)
-    blk = blkOpt.valueOr:
-      debug "Sync download first frame had no blocks", peer
-      return Opt.none(OpenedDownloadStream)
-  keepOpen = true
-  Opt.some(OpenedDownloadStream(peer: peer, conn: conn, firstBlock: blk))
-
-# Spec: [Cryptarchia Bootstrapping & Synchronization § Selecting Peers for Downloading]
-# https://github.com/logos-co/logos-lips/blob/663ae35d59d834784dd086cc5f14ec35e8dbecf5/docs/blockchain/raw/cryptarchia-v1-bootstr-sync.md#L343-L362
-# Send the request to all selected peers concurrently and use the response of
-# the first peer whose first item is not an error, dropping all other responses.
-proc openWinningStream(
-    syncer: Syncer,
-    peers: seq[PeerId],
-    framedReq: seq[byte],
-    streamTimeout: Duration,
-): Future[Opt[OpenedDownloadStream]] {.async: (raises: [CancelledError]).} =
-  var pending = peers.mapIt(probeDownloadPeer(syncer, it, framedReq, streamTimeout))
-  defer:
-    await cancelAndWait(pending)
-    for fut in pending:
-      if fut.completed():
-        fut.value().withValue(loser):
-          await noCancel loser.conn.reset()
-  while pending.len > 0:
-    let done = await race(pending[0], pending.toOpenArray(1, pending.high))
-    pending.keepItIf(it != done)
-    let win = await done
-    if win.isSome:
-      return win
-  Opt.none(OpenedDownloadStream)
+  while true:
+    let
+      blkOpt = (await readDownloadFrame(conn, peer, blocksRead, streamTimeout)).valueOr:
+        return Opt.none(ProbedDownloadStream)
+      blk = blkOpt.valueOr:
+        debug "Sync download first frame had no blocks", peer, blocksRead
+        return Opt.none(ProbedDownloadStream)
+      (action, id) = classifyProbedBlock(syncer, blk, prevId, blocksRead)
+    case action
+    of ProbeAction.Reject:
+      debug "Sync download probe rejected frame", peer, blocksRead
+      return Opt.none(ProbedDownloadStream)
+    of ProbeAction.Skip:
+      prevId = id
+      inc blocksRead
+    of ProbeAction.Accept:
+      keepOpen = true
+      return Opt.some(ProbedDownloadStream(peer: peer, conn: conn, firstBlock: blk))
 
 proc logIngestedBlock(peer: PeerId, blk: Block, id: BlockId) =
   template hdr: untyped = blk.header
@@ -330,7 +349,7 @@ proc ingestDownloadedBlock(
       let h = syncer.consensus.blockHeight(id).valueOr(0)
       if h > cursorHeight:
         return ok(Opt.some(h))
-      return ok(Opt.none(uint64))
+      return err()
     of BlockApplyErrorKind.InFlight:
       debug "Sync: block already in flight", peer, blockId = sbyteutils.toHex(id)
       return ok(Opt.none(uint64))
@@ -345,6 +364,41 @@ proc ingestDownloadedBlock(
   logIngestedBlock(peer, blk, id)
   ok(Opt.some(max(cursorHeight, syncer.consensus.blockHeight(id).valueOr(0))))
 
+# Spec: [Cryptarchia Bootstrapping & Synchronization § Selecting Peers for Downloading]
+# https://github.com/logos-co/logos-lips/blob/663ae35d59d834784dd086cc5f14ec35e8dbecf5/docs/blockchain/raw/cryptarchia-v1-bootstr-sync.md#L343-L362
+# Send the request to all selected peers concurrently and use the response of
+# the first peer whose first item validates, dropping all other responses.
+proc openWinningStream(
+    syncer: Syncer,
+    peers: seq[PeerId],
+    framedReq: seq[byte],
+    cursorHeight: uint64,
+    streamTimeout: Duration,
+): Future[Opt[OpenedDownloadStream]] {.async: (raises: [CancelledError]).} =
+  var pending = peers.mapIt(probeDownloadPeer(syncer, it, framedReq, streamTimeout))
+  defer:
+    await cancelAndWait(pending)
+    for fut in pending:
+      if fut.completed():
+        fut.value().withValue(loser):
+          await noCancel loser.conn.reset()
+  while pending.len > 0:
+    let done = await race(pending[0], pending.toOpenArray(1, pending.high))
+    pending.keepItIf(it != done)
+    let cand = (await done).valueOr:
+      continue
+    var accepted = false
+    try:
+      let id = blockId(cand.firstBlock.header)
+      if (await ingestDownloadedBlock(syncer, cand.peer, cand.firstBlock, id, cursorHeight)).isErr:
+        continue
+      accepted = true
+      return Opt.some(OpenedDownloadStream(peer: cand.peer, conn: cand.conn, firstBlockId: id))
+    finally:
+      if not accepted:
+        await noCancel cand.conn.reset()
+  Opt.none(OpenedDownloadStream)
+
 proc consumeDownloadBatch(
     syncer: Syncer,
     win: OpenedDownloadStream,
@@ -354,48 +408,48 @@ proc consumeDownloadBatch(
 ): Future[Result[(BlockId, uint64), void]] {.async: (raises: [CancelledError]).} =
   let peer = win.peer
   var
+    id = win.firstBlockId
+    nextHeight = syncer.consensus.blockHeight(id)
     progressed = false
-    blocksRead = 0
+    blocksRead = 1
     cursorHeight = startHeight
-    prevId, lastId: BlockId
+    prevId = id
+    lastId: BlockId
   defer:
     await noCancel win.conn.reset()
 
   while true:
-    let blk =
-      if blocksRead == 0:
-        win.firstBlock
-      else:
-        let blkOpt = (await readDownloadFrame(win.conn, peer, blocksRead, streamTimeout)).valueOr:
-          if not progressed:
-            return err()
-          debug "Sync: stream interrupted after partial progress, continuing",
-            peer, blocksApplied = blocksRead
-          return ok((lastId, cursorHeight))
-        blkOpt.valueOr:
-          if not progressed:
-            debug "Sync: batch made no progress", peer, blocksRead
-            return err()
-          info "Sync: batch applied, continuing", peer, blocksApplied = blocksRead
-          return ok((lastId, cursorHeight))
-    if blocksRead > 0 and blk.header.parentBlock != prevId:
+    nextHeight.withValue(h):
+      progressed = true
+      lastId = id
+      cursorHeight = max(cursorHeight, h)
+      if id == targetBlock:
+        debug "Sync: target reached", peer, targetBlock = sbyteutils.toHex(targetBlock)
+        return ok((id, cursorHeight))
+    let
+      blkOpt = (await readDownloadFrame(win.conn, peer, blocksRead, streamTimeout)).valueOr:
+        if not progressed:
+          return err()
+        debug "Sync: stream interrupted after partial progress, continuing",
+          peer, blocksApplied = blocksRead
+        return ok((lastId, cursorHeight))
+      blk = blkOpt.valueOr:
+        if not progressed:
+          debug "Sync: batch made no progress", peer, blocksRead
+          return err()
+        info "Sync: batch applied, continuing", peer, blocksApplied = blocksRead
+        return ok((lastId, cursorHeight))
+    if blk.header.parentBlock != prevId:
       debug "Sync: non-contiguous block stream",
         peer,
         parent = sbyteutils.toHex(blk.header.parentBlock),
         expectedParent = sbyteutils.toHex(prevId)
       return err()
-    let id = blockId(blk.header)
+    id = blockId(blk.header)
     prevId = id
     inc blocksRead
-    let nextHeight = (await ingestDownloadedBlock(syncer, peer, blk, id, cursorHeight)).valueOr:
+    nextHeight = (await ingestDownloadedBlock(syncer, peer, blk, id, cursorHeight)).valueOr:
       return err()
-    nextHeight.withValue(h):
-      progressed = true
-      lastId = id
-      cursorHeight = h
-      if id == targetBlock:
-        debug "Sync: target reached", peer, targetBlock = sbyteutils.toHex(targetBlock)
-        return ok((id, cursorHeight))
 
 proc downloadBlocks*(
     syncer: Syncer,
@@ -416,7 +470,7 @@ proc downloadBlocks*(
       peers = selectDownloadPeers(syncer)
       framedReq = buildFramedDownloadReq(syncer.consensus, targetBlock, latestDownloadedId).valueOr:
         return false
-      win = (await openWinningStream(syncer, peers, framedReq, streamTimeout)).valueOr:
+      win = (await openWinningStream(syncer, peers, framedReq, cursorHeight, streamTimeout)).valueOr:
         debug "Sync: download request failed", targetBlock = sbyteutils.toHex(targetBlock)
         return syncer.consensus.hasBlock(targetBlock)
       (lastId, nextHeight) =
