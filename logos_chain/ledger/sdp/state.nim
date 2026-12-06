@@ -63,12 +63,11 @@ func getServiceNote*(state: SdpState, id: NoteId): Opt[HashSet[DeclarationId]] =
 func serviceNoteHasService*(
     state: SdpState, noteId: NoteId, service: ServiceType,
 ): bool =
-  if noteId notin state.serviceNotes:
-    false
-  else:
-    anyIt(state.serviceNotes.getOrDefault(noteId)):
-      let info = getDeclaration(state, it)
-      info.isSome and info.get().service == service
+  let declIds = state.serviceNotes.get(noteId).valueOr:
+    return false
+  anyIt(declIds):
+    let info = getDeclaration(state, it)
+    info.isSome and info.get().service == service
 
 func hasProvider*(
     state: SdpState, service: ServiceType, providerId: Ed25519PublicKey,
@@ -112,9 +111,8 @@ func removeDeclarationFromServiceNote*(
     noteId: NoteId,
     declId: DeclarationId,
 ): SdpState =
-  if noteId notin state.serviceNotes:
+  var declIds = state.serviceNotes.get(noteId).valueOr:
     return state
-  var declIds = state.serviceNotes.getOrDefault(noteId)
   declIds.excl(declId)
   if declIds.len == 0:
     state.serviceNotes = state.serviceNotes.remove(noteId)

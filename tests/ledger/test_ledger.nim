@@ -559,7 +559,6 @@ suite "tryApplyTx — SDP":
     let locked = state.cryptarchiaLedger.applyTransferState(
       state.sdp.state.serviceNotes, state.mantleLedger.channelNotes, spendOp,
     )
-    check locked.isErr
     check locked.error == LedgerError.ServiceNote
 
     let withdraw = WithdrawMessage(

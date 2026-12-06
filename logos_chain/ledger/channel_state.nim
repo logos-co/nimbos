@@ -120,8 +120,8 @@ func assert_spendable(
     inputs: openArray[NoteId],
     channel: Opt[ChannelId],
 ): Result[void, LedgerError] =
-  ## Spendability of `inputs`: unlocked and unspent. With `channel` set they
-  ## must be its notes, otherwise no channel may own them.
+  ## Spendability of `inputs`: not a service note and unspent. With `channel`
+  ## set they must be its notes, otherwise no channel may own them.
   ## Note: Assumes non-empty and unique inputs (no double spend) are verified
   ## statelessly at ingress via `validateMantleTxStateless`.
   for inputId in inputs:
