@@ -19,6 +19,9 @@ import
 logScope:
   topics = "cryptarchia_sync"
 
+const RequestReadTimeout* = 5.seconds
+  ## Deadline for an inbound peer to send its request frame.
+
 func distinctKnownBlockIds(known: KnownBlocks): seq[BlockId] =
   var ids = newSeqOfCap[BlockId](2 + known.additionalBlocks.len)
   for id in [known.localTip, known.latestImmutableBlock]:
@@ -132,9 +135,6 @@ proc serveDownloadBlocksRequest(
   if ibdInProgress:
     await writeResp(failureResp("initial block download in progress"))
     return
-  if req.knownBlocks.additionalBlocks.len > MaxKnownAdditionalBlocks:
-    await writeResp(failureResp("too many additional known blocks"))
-    return
   if not consensus.hasBlock(req.targetBlock):
     debug "Sync handler: target block not found",
       targetBlock = sbyteutils.toHex(req.targetBlock)
@@ -205,7 +205,11 @@ proc mountCryptarchiaSyncHandler*(syncer: Syncer) {.raises: [LPError].} =
     defer:
       await noCancel conn.close()
     try:
-      let inner = (await readCryptarchiaPrefixedInner(conn)).valueOr:
+      let readFut = readCryptarchiaPrefixedInner(conn, MaxSyncRequestWireSize)
+      if not await readFut.withTimeout(RequestReadTimeout):
+        debug "Sync handler: request read timed out"
+        return
+      let inner = (await readFut).valueOr:
         debug "Sync handler: request read failed"
         return
       debug "Sync handler: request read ok", requestBytes = inner.len

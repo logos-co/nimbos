@@ -35,4 +35,17 @@ suite "sync/framing (u32 inner length prefix)":
       fail exc.msg
     check m.get.kind == rmGetTip
 
+  test "largest DownloadBlocksRequest encodes to MaxSyncRequestWireSize":
+    let
+      req = RequestMessage(
+        kind: rmDownloadBlocksRequest,
+        downloadBlocksRequest: DownloadBlocksRequest(
+          knownBlocks: KnownBlocks(
+            additionalBlocks: newSeq[BlockId](MaxKnownAdditionalBlocks))))
+      inner = try:
+        encode(req, cryptarchiaSyncBincodeConfig)
+      except BincodeError as exc:
+        fail exc.msg
+    check uint64(inner.len) == MaxSyncRequestWireSize
+
 {.pop.}

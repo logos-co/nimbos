@@ -90,6 +90,17 @@ const
     ## Largest sync-wire block: a signed header, ``MaxUncles`` uncles, and the
     ## transactions, plus the uncle count, the tx count, and a u64 prefix per tx.
 
+  MaxSyncRequestWireSize* = uint64(
+    sizeof(uint32) + 3 * sizeof(BlockId) + sizeof(uint64) +
+    MaxKnownAdditionalBlocks * sizeof(BlockId))
+    ## Largest request: the variant tag, three block IDs, and the
+    ## ``additionalBlocks`` length with ``MaxKnownAdditionalBlocks`` entries.
+
+  MaxSyncResponseWireSize* =
+    uint64(sizeof(uint32) + sizeof(uint64)) + MaxSyncBlockWireSize
+    ## Largest response: a ``dbrBlock`` with the variant tag, the byte length,
+    ## and the largest block.
+
   cryptarchiaSyncBincodeConfig* = BincodeConfig(
     byteOrder: LittleEndian,
     intSize: 8,
