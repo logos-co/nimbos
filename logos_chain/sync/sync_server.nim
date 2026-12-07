@@ -135,6 +135,11 @@ proc serveDownloadBlocksRequest(
   if ibdInProgress:
     await writeResp(failureResp("initial block download in progress"))
     return
+  # MaxSyncRequestWireSize already rejects these frames. This check keeps the
+  # bound if the request frame limit grows.
+  if req.knownBlocks.additionalBlocks.len > MaxKnownAdditionalBlocks:
+    await writeResp(failureResp("too many additional known blocks"))
+    return
   if not consensus.hasBlock(req.targetBlock):
     debug "Sync handler: target block not found",
       targetBlock = sbyteutils.toHex(req.targetBlock)
