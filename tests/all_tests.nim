@@ -19,6 +19,7 @@ import
   ./networking/test_net_keys,
   ./test_api_handlers,
   ./test_deployment_settings,
+  ./test_era_schedule_yaml,
   ./test_fork_choice_lifecycle,
   ./test_node_state,
   ./test_poseidon_hasher,

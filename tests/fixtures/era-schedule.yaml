@@ -1,0 +1,104 @@
+# One era. Every integer differs from every other, so a field read from the
+# wrong path gives a different record. It is `interopRecord` of the era test
+# records with four values changed; the YAML test lists them.
+eras:
+  0: !V1
+    blend:
+      common:
+        num_blend_layers: 1
+        minimum_network_size: 2
+        network_absorption_in_rounds: 3
+        data_replication_factor: 4
+      core:
+        scheduler:
+          cover:
+            message_frequency_per_round:
+              numerator: 5
+              denominator: 13
+            replication_factor: 0
+          delayer:
+            maximum_release_delay_in_rounds: 6
+        target_peering_degree: 7
+        verification_rate_per_second: 8
+        edge_node_send_deadline_in_rounds: 9
+        core_handshake_deadline_in_rounds: 10
+        expected_deliveries_per_observation_window: 11
+        activity_threshold_sensitivity: 12
+    cryptarchia:
+      epoch_config:
+        epoch_stake_distribution_stabilization: 112
+        epoch_period_nonce_buffer: 113
+        epoch_period_nonce_stabilization: 14
+      security_param: 15
+      slot_activation_coeff:
+        numerator: 16
+        denominator: 17
+      learning_rate: 18.0
+      uncle_reference_window_in_block: 19
+      max_uncles: 24
+      max_transactions: 52
+      max_transactions_size: 71
+      pow_config:
+        blend:
+          base_difficulty: 25
+          target_transactions_per_block: 26
+          max_step: 27
+          damping_num: 28
+          damping_den_offset: 29
+        reward:
+          minimum_difficulty: 32
+          ema_smoothing_factor: 33
+          ema_smoothing_precision: 34
+          target_claims_per_block: 35
+          rate_num: 36
+          rate_den: 37
+          pow_share: 39
+          share_den: 40
+          slot_window: 41
+      sdp_config:
+        service_params:
+          - inactivity_period: 20
+        min_stake:
+          threshold: 22
+      execution_market:
+        max_gas_per_block: 43
+        fee_adjustment_rate:
+          numerator: 44
+          denominator: 45
+        ema_smoothing_factor:
+          numerator: 46
+          denominator: 47
+      storage_market:
+        max_adjustment_factor:
+          numerator: 48
+          denominator: 49
+        ema_smoothing_factor:
+          numerator: 50
+          denominator: 51
+      block_rewards:
+        stake_target: 53
+        emission_factor_scale: 54
+        fee_average_numerator: 55
+        max_emission_per_block:
+          numerator: 56
+          denominator: 57
+        blend_share:
+          numerator: 58
+          denominator: 59
+      gas_profile:
+        transfer: 60
+        channel_config: 61
+        channel_inscribe: 62
+        channel_deposit: 63
+        channel_withdraw: 64
+        channel_transfer: 65
+        sdp_declare: 66
+        sdp_withdraw: 67
+        sdp_active: 68
+        leader_claim: 69
+        claim_pow_reward: 70
+    time:
+      slot_duration_in_seconds: 42
+    mempool:
+      transaction_ttl_in_seconds: 143
+      retirement_grace_in_seconds: 144
