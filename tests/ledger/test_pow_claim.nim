@@ -9,7 +9,6 @@
 {.used.}
 
 import
-  std/[os, strutils],
   unittest2,
   stew/endians2,
   stint,
@@ -23,11 +22,6 @@ import
   ../testutil
 
 const
-  testsDir = currentSourcePath.rsplit({os.DirSep, os.AltSep}, 1)[0]
-  zksignFixtureDir = testsDir / "../fixtures/zksign"
-  zksignFixtureVk = zksignFixtureDir / "verification_key.json"
-  fixtureProofPath = zksignFixtureDir / "proof.json"
-  fixturePublicPath = zksignFixtureDir / "public.json"
   # testLedgerConfig.pow: 1_000_000 div 100.
   reward = 10_000'u64
   # The fee of a claim and its spend is 1_609 at the genesis prices of 1:
@@ -62,7 +56,7 @@ func anchorIds(
     inc n
   ids
 
-proc anchorId(
+func anchorId(
     nonce = genesisNonce, satisfying = true,
     publicKey = fixtureKey): Hash32 =
   anchorIds(
@@ -87,8 +81,8 @@ proc claimTx(claim: ClaimPowRewardPayload): ValidSignedMantleTx =
     tx: MantleTx(ops: @[createClaimPowRewardOp(claim)]),
     opProofs: @[OpProof(
       kind: opfClaimPowReward,
-      claimPowRewardProof: loadProof(fixtureProofPath))])
-  mkValidTx(mkHashedSignedTx(stx, loadTxHash(fixturePublicPath)))
+      claimPowRewardProof: loadProof(zksignFixtureProof))])
+  mkValidTx(mkHashedSignedTx(stx, loadTxHash(zksignFixturePublic)))
 
 func rewardNote(claim: ClaimPowRewardPayload): Utxo =
   # A restatement of the spec rule, not a copy of the ledger code: the
@@ -107,14 +101,14 @@ proc claimAndSpendTx(claim: ClaimPowRewardPayload): ValidSignedMantleTx =
   ## A claim, then a transfer that spends the reward note. The fixture proof
   ## signs the fixture hash for the fixture key, so it serves both ops.
   let
-    proof = loadProof(fixtureProofPath)
+    proof = loadProof(zksignFixtureProof)
     stx = SignedMantleTx(
       tx: MantleTx(ops: @[
         createClaimPowRewardOp(claim), createTransferOp(claim.spend)]),
       opProofs: @[
         OpProof(kind: opfClaimPowReward, claimPowRewardProof: proof),
         OpProof(kind: opfTransfer, transferProof: proof)])
-  mkValidTx(mkHashedSignedTx(stx, loadTxHash(fixturePublicPath)))
+  mkValidTx(mkHashedSignedTx(stx, loadTxHash(zksignFixturePublic)))
 
 suite "ledger/pow claim":
   setup:

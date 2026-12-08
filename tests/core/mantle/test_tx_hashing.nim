@@ -127,10 +127,11 @@ suite "core/mantle/tx_hashing":
     for _ in 0 ..< int(count):
       ops.add readOp(payload, pos).expect("spec vector decodes")
     let tx = MantleTx(ops: ops)
-    check pos == payload.len
-    check encodeMantleTx(tx).get == payload
-    check mantleTxHash(tx).get.toHex ==
-      "fa9bb4104085f58ecf14fe698f72c1eb1de893c239bfdcf01d308590e56b341c"
+    check:
+      pos == payload.len
+      encodeMantleTx(tx).get == payload
+      mantleTxHash(tx).get.toHex ==
+        "fa9bb4104085f58ecf14fe698f72c1eb1de893c239bfdcf01d308590e56b341c"
 
   test "sdp opId is deterministic and payload-sensitive":
     let
