@@ -25,6 +25,7 @@ import
   ./core/crypto/test_hashing,
   ./core/crypto/test_types,
   ./core/era/test_parameters,
+  ./core/era/test_schedule,
   ./core/mantle/test_primitives,
   ./core/mantle/test_operations,
   ./core/mantle/test_proofs,
