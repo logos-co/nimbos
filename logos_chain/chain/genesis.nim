@@ -6,8 +6,7 @@
 # at your option, this file may not be copied, modified, or distributed except according to those terms.
 
 ## Genesis block construction from a signed genesis mantle transaction.
-## Spec: [Bedrock Genesis Block v1.2.0](https://github.com/logos-co/logos-lips/blob/4deef612ce1ae1776167daf8779d4abae953201b/docs/blockchain/raw/bedrock-genesis-block.md)
-## The "Initial Proof of Work Reward Pool" section is not implemented.
+## Spec: [Bedrock Genesis Block v1.2.1](https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/bedrock-genesis-block.md)
 
 {.push raises: [], gcsafe.}
 
@@ -27,7 +26,7 @@ type
     header*: Header
     blockSignature*: Ed25519Signature
 
-  # https://github.com/logos-co/logos-lips/blob/4deef612ce1ae1776167daf8779d4abae953201b/docs/blockchain/raw/bedrock-genesis-block.md#cryptarchia-parameters
+  # https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/bedrock-genesis-block.md#cryptarchia-parameters
   CryptarchiaParameter* = object
     ## Consensus parameters inscribed into the genesis block.
     chainId*: string
