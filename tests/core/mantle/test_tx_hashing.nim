@@ -289,8 +289,6 @@ suite "core/mantle/tx_hashing — op_id spec vectors":
   # The three vectors below come from the Operation Id table of the Mantle
   # Specification v1.19.0:
   # https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/bedrock-v1.1-mantle-specification.md#operation-id
-  # They keep the spec-vector coverage that the deleted one-of-each
-  # transaction test gave these ops.
   test "TRANSFER payload and op_id match the spec vector":
     let
       payload = hexToSeqByte(
