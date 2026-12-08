@@ -7,7 +7,7 @@
 
 ## Proof-of-work reward state: the reward pool, the reward threshold, the
 ## acceptance window and the spent tickets.
-## Spec: [Proof of Work v1.1.0](https://github.com/logos-co/logos-lips/blob/760f5ee6f27cdb0b7b4d2fc1c79a49831dfcba6a/docs/blockchain/raw/proof-of-work.md)
+## Spec: [Proof of Work v1.1.0](https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/proof-of-work.md)
 ## Spec: [Mantle Specification v1.19.0, CLAIM_POW_REWARD](https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/bedrock-v1.1-mantle-specification.md#claim_pow_reward)
 
 {.push raises: [], gcsafe.}

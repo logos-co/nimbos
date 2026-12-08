@@ -328,7 +328,7 @@ func validateDeploymentSettings*(ds: DeploymentSettings): Result[void, string] =
     "cryptarchia.sdp_config.service_params.BN.inactivity_period must be >= 2")
   template reward: untyped = ds.cryptarchia.powReward
   # Proof of Work, Parameters: "F < P". P - F is a divisor of the floor.
-  # https://github.com/logos-co/logos-lips/blob/760f5ee6f27cdb0b7b4d2fc1c79a49831dfcba6a/docs/blockchain/raw/proof-of-work.md#parameters
+  # https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/proof-of-work.md#parameters
   need(reward.emaSmoothingFactor < reward.emaSmoothingPrecision,
     "cryptarchia.pow_config.reward.ema_smoothing_factor must be < ema_smoothing_precision")
   need(reward.shareDen > 0,
@@ -337,16 +337,16 @@ func validateDeploymentSettings*(ds: DeploymentSettings): Result[void, string] =
     "cryptarchia.pow_config.reward.rate_den is a divisor and must be > 0")
   need(reward.targetClaimsPerBlock > 0,
     "cryptarchia.pow_config.reward.target_claims_per_block is a divisor and must be > 0")
-  # Proof of Work 1.1.1, Parameters, a proposed revision:
+  # Proof of Work 1.1.1, Parameters, a proposed revision (logos-lips#551):
   # "EPOCH_POW_DISTRIBUTION_RATE_NUM must be at most
   # EPOCH_POW_DISTRIBUTION_RATE_DEN". The reward is then at most the pool.
-  # https://github.com/logos-co/logos-lips/blob/9659f156b38a3532f68349da1299791725f9f16d/docs/blockchain/raw/proof-of-work.md#parameters
+  # https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/proof-of-work.md#parameters
   need(reward.rateNum <= reward.rateDen,
     "cryptarchia.pow_config.reward.rate_num must be <= rate_den")
-  # Proof of Work 1.1.1, Reward Pool, a proposed revision: the reward per
-  # claim is computed in unsigned 128-bit integers, and the arithmetic is
-  # checked. The three factors of the divisor are uint64, so their product
-  # can need 192 bits.
+  # Proof of Work 1.1.1, Reward Pool, a proposed revision (logos-lips#551):
+  # the reward per claim is computed in unsigned 128-bit integers, and the
+  # arithmetic is checked. The three factors of the divisor are uint64, so
+  # their product can need 192 bits.
   need(
     reward.rateDen.u256 * reward.targetClaimsPerBlock.u256 *
       ds.cryptarchia.expectedBlocksPerEpoch.u256 <= stuint(high(UInt128), 256),
@@ -366,7 +366,7 @@ func validateDeploymentSettings*(ds: DeploymentSettings): Result[void, string] =
   need(ds.network.chainSyncProtocolName.len > 0, "empty network.chain_sync_protocol_name")
   # Sub-second durations would truncate to a zero slot length; the spec pins
   # slot length at 1 second:
-  # https://github.com/logos-co/logos-lips/blob/663ae35d59d834784dd086cc5f14ec35e8dbecf5/docs/blockchain/raw/cryptarchia-v1-protocol.md#constants
+  # https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/cryptarchia-v1-protocol.md#constants
   need(ds.time.slotDuration >= 1.seconds, "time.slot_duration must be at least 1s")
   need(ds.mempool.pubsubTopic.len > 0, "empty mempool.pubsub_topic")
   need(ds.cryptarchia.gossipsubProtocol.len > 0, "empty cryptarchia.gossipsub_protocol")

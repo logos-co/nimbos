@@ -111,7 +111,7 @@ proc fromGenesis*(
       feeMarket: FeeMarket.init(),
       # Genesis sets the pool seed, the reward per claim and the reward
       # threshold:
-      # https://github.com/logos-co/logos-lips/blob/6b84187f0ae37a0e8c28c32d3bb1e6f619cec147/docs/blockchain/raw/bedrock-genesis-block.md#mantle-ledger-initialization
+      # https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/bedrock-genesis-block.md#mantle-ledger-initialization
       pow: PowState.init(cfg.pow))
     total = 0'u64
   let r = ?s.cryptarchiaLedger.applyTransferState(
@@ -399,7 +399,7 @@ func creditBlockRewards*(
   s.blockNumber += 1
   # The pool takes a share of the collected fees. The rest is pooled for the
   # block rewards:
-  # https://github.com/logos-co/logos-lips/blob/760f5ee6f27cdb0b7b4d2fc1c79a49831dfcba6a/docs/blockchain/raw/overview-cryptoeconomics.md#proof-of-work-reward-pool
+  # https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/overview-cryptoeconomics.md#proof-of-work-reward-pool
   let
     refill = feeShare(totalFeeCollected, cfg.pow)
     # `refill` is at most `totalFeeCollected`, so this cannot wrap.

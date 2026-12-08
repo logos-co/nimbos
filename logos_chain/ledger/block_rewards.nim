@@ -7,7 +7,7 @@
 
 ## Per-block reward emission: the pooled-fee look-back window and the
 ## leader/blend split of one block's emission.
-## Spec: [Block Rewards](https://github.com/logos-co/logos-lips/blob/760f5ee6f27cdb0b7b4d2fc1c79a49831dfcba6a/docs/blockchain/raw/block-rewards.md)
+## Spec: [Block Rewards](https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/block-rewards.md)
 
 {.push raises: [], gcsafe.}
 
@@ -18,10 +18,10 @@ import
 
 const
   # Parameter values:
-  # https://github.com/logos-co/logos-lips/blob/760f5ee6f27cdb0b7b4d2fc1c79a49831dfcba6a/docs/blockchain/raw/block-rewards.md#parametrization
+  # https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/block-rewards.md#parametrization
   WINDOW_SIZE = 120 ## blocks of pooled fees the emission formula looks back over
   # Names verbatim from the spec's integer formulation:
-  # https://github.com/logos-co/logos-lips/blob/760f5ee6f27cdb0b7b4d2fc1c79a49831dfcba6a/docs/blockchain/raw/block-rewards.md#float-precision-for-implementation
+  # https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/block-rewards.md#float-precision-for-implementation
   A_SCALE = u128(120_000_000)
   FEE_AVG_NUMERATOR = u128(10_512)
   # Not one fraction: the numerator scales the inflation branch, the
