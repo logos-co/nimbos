@@ -24,6 +24,7 @@ import
   ./test_poseidon_hasher,
   ./core/crypto/test_hashing,
   ./core/crypto/test_types,
+  ./core/era/test_parameters,
   ./core/mantle/test_primitives,
   ./core/mantle/test_operations,
   ./core/mantle/test_proofs,
