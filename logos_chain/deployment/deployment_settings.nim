@@ -319,6 +319,16 @@ func validateDeploymentSettings*(ds: DeploymentSettings): Result[void, string] =
     uint64(ds.cryptarchia.securityParam) <= uint64.high div ds.cryptarchia.slotActivationCoeff.den,
     "cryptarchia: security_param * slot_activation_coeff denominator overflows uint64"
   )
+  # The epoch length is computed in uint64, which wraps. A wrapped length
+  # gives wrong epoch boundaries, and an expected block count of 0 makes the
+  # PoW reward divide by 0.
+  let ec = ds.cryptarchia.epochConfig
+  need(
+    (uint64(ec.epochStakeDistributionStabilization).u256 +
+      uint64(ec.epochPeriodNonceBuffer).u256 +
+      uint64(ec.epochPeriodNonceStabilization).u256) *
+      ds.cryptarchia.epochSchedule.basePeriodLength.u256 <= high(uint64).u256,
+    "cryptarchia: epoch length in slots overflows uint64")
   need(isSupportedLotteryF(ds.cryptarchia.slotActivationCoeff),
     "cryptarchia.slot_activation_coeff must have pinned lottery constants")
   need(ds.cryptarchia.learningRate.num > 0, "cryptarchia.learning_rate must be > 0")

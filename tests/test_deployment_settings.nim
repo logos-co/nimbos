@@ -667,10 +667,19 @@ mempool:
       v.isErr
       "overflows uint64" in v.error
 
+  test "validateDeploymentSettings: epoch length overflow":
+    var ds = parseDeploymentSettings(minimalValidYaml).get()
+    # The largest security_param whose base period fits uint64. The epoch is
+    # three base periods long, so its length does not fit.
+    ds.cryptarchia.securityParam =
+      int(uint64.high div ds.cryptarchia.slotActivationCoeff.den)
+    let v = validateDeploymentSettings(ds)
+    check:
+      v.isErr
+      "epoch length in slots overflows uint64" in v.error
+
   test "parseDeploymentSettings reads pow_config.reward":
-    let ds = parseDeploymentSettings(minimalValidYaml).valueOr:
-      check false
-      return
+    let ds = parseDeploymentSettings(minimalValidYaml).get()
     template reward: untyped = ds.cryptarchia.powReward
     check:
       reward.genesisPool == 50_000_000'u64
