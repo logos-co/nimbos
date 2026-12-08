@@ -563,7 +563,7 @@ suite "sync/initial_block_download (download blocks)":
       mountStaticBatchServer(stalePeer, [b1], onReset = staleRejected)
       mountStalledServer(stalledPeer, stallGate)
       honestPeer.mount(honestProto)
-      withClientSyncerOn(
+      withClientSyncerWithDiscoveredOn(
         client,
         clientChain,
         peerProvider(
@@ -571,6 +571,8 @@ suite "sync/initial_block_download (download blocks)":
           badSlotPeer.peerInfo.peerId,
           unanchoredPeer.peerInfo.peerId,
           belowLibPeer.peerInfo.peerId,
+        ),
+        peerProvider(
           stalePeer.peerInfo.peerId,
           stalledPeer.peerInfo.peerId,
           honestPeer.peerInfo.peerId,

@@ -19,9 +19,9 @@ const
     ## Maximum blocks served per ``DownloadBlocksRequest`` (DoS limit).
   MaxKnownAdditionalBlocks* = 5
     ## Maximum entries allowed in ``KnownBlocks.additionalBlocks``.
-  MaxConnectedPeersPerDownload* = 16
+  MaxConnectedPeersPerDownload* = 4
     ## Maximum connected peers sampled per ``DownloadBlocksRequest`` (`N_conn`).
-  MaxDiscoveredPeersPerDownload* = 16
+  MaxDiscoveredPeersPerDownload* = 4
     ## Maximum discovered peers sampled per ``DownloadBlocksRequest`` (`N_disc`).
 
 type

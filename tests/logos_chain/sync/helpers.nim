@@ -75,17 +75,48 @@ template withProcessor*(chain: Chain, body: untyped) =
   finally:
     await bp.stop()
 
-template withClientSyncerOn*(
-    sw: Switch, clientChain: Chain, peerProvider: PeerProvider, body: untyped
+proc startTestClientSyncer*(
+    sw: Switch,
+    clientChain: Chain,
+    peerProvider: PeerProvider,
+    discoveredPeerProvider: PeerProvider = nil,
+): (BlockProcessor, Syncer) =
+  let
+    bp = BlockProcessor.new(clientChain)
+    disc =
+      if discoveredPeerProvider != nil: discoveredPeerProvider
+      else: (proc(): seq[PeerId] = @[])
+    syncer = Syncer.init(sw, bp, testChainSyncProtocol, peerProvider, disc)
+  bp.start()
+  syncer.startOrphanSync()
+  (bp, syncer)
+
+template withClientSyncerWithDiscoveredOn*(
+    sw: Switch,
+    clientChain: Chain,
+    peerProvider: PeerProvider,
+    discoveredPeerProvider: PeerProvider,
+    body: untyped,
 ) =
   ## Client syncer on the caller's switch, stopped with its processor after `body`.
   let
-    bp = BlockProcessor.new(clientChain)
-    emptyPeers: PeerProvider = proc(): seq[PeerId] = @[]
-    clientSyncer {.inject.} =
-      Syncer.init(sw, bp, testChainSyncProtocol, peerProvider, emptyPeers)
-  bp.start()
-  clientSyncer.startOrphanSync()
+    pair = startTestClientSyncer(
+      sw, clientChain, peerProvider, discoveredPeerProvider)
+    bp = pair[0]
+    clientSyncer {.inject.} = pair[1]
+  try:
+    body
+  finally:
+    await bp.stop()
+    await clientSyncer.stop()
+
+template withClientSyncerOn*(
+    sw: Switch, clientChain: Chain, peerProvider: PeerProvider, body: untyped
+) =
+  let
+    pair = startTestClientSyncer(sw, clientChain, peerProvider)
+    bp = pair[0]
+    clientSyncer {.inject.} = pair[1]
   try:
     body
   finally:
