@@ -146,14 +146,24 @@ suite "ledger/header apply (epoch pipeline)":
     var s = genesisLedgerState()
     let genesisRoot = s.cryptarchiaLedger.latestUtxos.root
     s = s.tryApplyHeader(5, sentinelProof(), [], testLedgerConfig).expect("valid")
+    let minted = mkUtxo(value = 50, pkSeed = 9)
     s.cryptarchiaLedger = CryptarchiaState.init(
-      [mkUtxo(value = 1000), mkUtxo(value = 50, pkSeed = 9)])
+      [mkUtxo(value = 1000), minted])
     let mintedRoot = s.cryptarchiaLedger.latestUtxos.root
     check mintedRoot != genesisRoot
     s = s.tryApplyHeader(100, sentinelProof(), [], testLedgerConfig).expect("rotation")
-    check s.epochs.activeEpoch.agedUtxoRoot == genesisRoot
+    check:
+      s.epochs.activeEpoch.agedUtxoRoot == genesisRoot
+      s.epochs.activeEpoch.agedUtxos.path(minted.id).isNone
     s = s.tryApplyHeader(200, sentinelProof(), [], testLedgerConfig).expect("rotation")
-    check s.epochs.activeEpoch.agedUtxoRoot == mintedRoot
+    check:
+      s.epochs.activeEpoch.agedUtxoRoot == mintedRoot
+      s.epochs.activeEpoch.agedUtxos.path(minted.id).isSome
+    # Spending from live UTXOs does not alter the frozen epoch-2 aged snapshot.
+    s.cryptarchiaLedger = CryptarchiaState.init([mkUtxo(value = 1000)])
+    check:
+      s.latestUtxos.path(minted.id).isNone
+      s.epochs.activeEpoch.agedUtxos.path(minted.id).isSome
 
   test "skipped epochs collapse the estimate with zero-density corrections":
     var s = genesisLedgerState()

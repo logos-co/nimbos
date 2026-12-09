@@ -97,7 +97,7 @@ proc fromUtxos*(
   for u in utxos:
     ?total.addStake(u.note, cfg.faucetPk)
   s.epochs = ?genesisEpochTracker(
-    nonce, s.cryptarchiaLedger.latestUtxos.root, max(total, 1), cfg)
+    nonce, s.cryptarchiaLedger.latestUtxos, max(total, 1), cfg)
   ok(s)
 
 proc fromGenesis*(
@@ -142,7 +142,7 @@ proc fromGenesis*(
       s.mantleLedger.channelNotes, s.sdp.state)
     s.sdp = ?applySdpDeclare(s.sdp, decl, genesisEpoch)
   s.epochs = ?genesisEpochTracker(
-    nonce, s.cryptarchiaLedger.latestUtxos.root, max(total, 1), cfg)
+    nonce, s.cryptarchiaLedger.latestUtxos, max(total, 1), cfg)
   # Epochs 0 and 1 read the registry snapshot taken at genesis:
   # https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/bedrock-service-declaration-protocol.md#snapshots
   s.sdp = onEpochStarted(s.sdp, genesisEpoch)
@@ -166,7 +166,7 @@ func advanceEpochAndMarket*(
     outgoing = s.epochs.activeEpoch
     prevEpoch = outgoing.epoch
   s.epochs = ?s.epochs.advanceEpochs(
-    slot, s.cryptarchiaLedger.latestUtxos.root, cfg)
+    slot, s.cryptarchiaLedger.latestUtxos, cfg)
   if s.epochs.activeEpoch.epoch > prevEpoch:
     # Storage-market update runs once per crossed epoch: the first iteration
     # consumes the finished epoch's usage counter, later iterations (skipped
