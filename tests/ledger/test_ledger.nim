@@ -170,7 +170,8 @@ suite "tryApplyTx — channel ops":
     var
       s0 = mkChannelState([note], cid, kp.pubkey, [note])
       r = s0.tryApplyTx(
-        vtx, epoch = EpochNumber(0), slot = 0'u64, cfg = testLedgerConfig, verifyPoq = acceptAllPoq)
+        vtx, epoch = EpochNumber(0), slot = 0'u64, cfg = testLedgerConfig,
+        verifyPoq = acceptAllPoq, verifyZk = verifyZkSig)
     check r.isOk
     let balance = r.get
     # Bridged funds never enter or leave the UTXO set, so a channel op can
@@ -204,7 +205,8 @@ suite "tryApplyTx — channel ops":
     var
       s0 = mkChannelState([note], cid, kp.pubkey, [note])
       r = s0.tryApplyTx(
-        vtx, epoch = EpochNumber(0), slot = 0'u64, cfg = testLedgerConfig, verifyPoq = acceptAllPoq)
+        vtx, epoch = EpochNumber(0), slot = 0'u64, cfg = testLedgerConfig,
+        verifyPoq = acceptAllPoq, verifyZk = verifyZkSig)
     check r.isOk
     let
       balance = r.get
@@ -226,7 +228,8 @@ suite "tryApplyTx — channel ops":
       s0 = mkChannelState([note], cid, kp.pubkey, [note])
       tx = mkValidTransferTx([note.id], [mkNote(100, pkSeed = 2)])
       r = s0.tryApplyTx(
-        tx, epoch = EpochNumber(0), slot = 0'u64, cfg = testLedgerConfig, verifyPoq = acceptAllPoq)
+        tx, epoch = EpochNumber(0), slot = 0'u64, cfg = testLedgerConfig,
+        verifyPoq = acceptAllPoq, verifyZk = verifyZkSig)
     check r.error == ChannelNoteSpend
 
 suite "Ledger[Id] map ops":
@@ -299,7 +302,7 @@ suite "tryApplyTx — happy path (Rust-generated fixture)":
       s0 = mkState([input])
       r = s0.tryApplyTx(
         mkFixtureTransferTx(input), epoch = EpochNumber(0), slot = 0'u64,
-        cfg = testLedgerConfig, verifyPoq = acceptAllPoq)
+        cfg = testLedgerConfig, verifyPoq = acceptAllPoq, verifyZk = verifyZkSig)
     check r.isOk
 
     let balance = r.get
@@ -325,7 +328,7 @@ suite "tryApplyTx — happy path (Rust-generated fixture)":
     let prevEpochs = s0.epochs
     let r = s0.tryApplyTx(
       mkFixtureTransferTx(input), epoch = EpochNumber(0), slot = 0'u64,
-      cfg = testLedgerConfig, verifyPoq = acceptAllPoq)
+      cfg = testLedgerConfig, verifyPoq = acceptAllPoq, verifyZk = verifyZkSig)
     check r.isOk
     check s0.epochs == prevEpochs
     check declarationId(declaration) in s0.sdp.state.declarations
@@ -361,7 +364,8 @@ when false:
         )
         tx = mkValidTx(stx)
         r = s0.tryApplyTx(
-          tx, epoch = EpochNumber(0), slot = 0'u64, verifyPoq = acceptAllPoq)
+          tx, epoch = EpochNumber(0), slot = 0'u64,
+          verifyPoq = acceptAllPoq, verifyZk = verifyZkSig)
       check r.isOk
       let res = r.get
       check res.balance == Balance.zero
@@ -395,7 +399,8 @@ when false:
         )
         tx = mkValidTx(stx)
         r = s0.tryApplyTx(
-          tx, epoch = EpochNumber(0), slot = 0'u64, verifyPoq = acceptAllPoq)
+          tx, epoch = EpochNumber(0), slot = 0'u64,
+          verifyPoq = acceptAllPoq, verifyZk = verifyZkSig)
       check r.isErr
       check r.error == PermanentInvalidTxProof
 
