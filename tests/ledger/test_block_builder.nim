@@ -139,4 +139,54 @@ suite "ledger/block_builder":
       builder.totalFeeTip == 30'u64
       u2.id in builder.state.cryptarchiaLedger.latestUtxos
 
+  test "previewTip handles ClaimPowReward intra-tx spend and rejects duplicate minted notes":
+    let
+      pk = mkZkPubKey(9)
+      anchor = mkId(0x55)
+    var state = testGenesisLedgerState()
+    state.pow = state.pow.closeBlock(anchor, SlotNumber(1), testLedgerConfig.pow)
+    let reward = state.pow.epochReward
+    check reward > 0'u64
+
+    let
+      claim = ClaimPowRewardPayload(
+        epochNonce: default(FieldElement), blockHash: anchor, publicKey: pk)
+      minted = Utxo(
+        opId: opId(claim), outputIndex: 0,
+        note: Note(value: reward, zkPublicKey: pk))
+      spendOp = TransferPayload(
+        inputs: Inputs(noteIds: @[minted.id]),
+        outputs: Outputs(notes: @[Note(value: reward - 50, zkPublicKey: pk)]),
+      )
+      intraTx = mkValidTx(SignedMantleTx(
+        tx: MantleTx(ops: @[createClaimPowRewardOp(claim), createTransferOp(spendOp)]),
+        opProofs: @[
+          OpProof(kind: opfClaimPowReward, claimPowRewardProof: default(ZkSigProof)),
+          OpProof(kind: opfTransfer, transferProof: default(ZkSigProof)),
+        ]))
+      dupTx = mkValidTx(SignedMantleTx(
+        tx: MantleTx(ops: @[
+          createClaimPowRewardOp(claim), createClaimPowRewardOp(claim)]),
+        opProofs: @[
+          OpProof(kind: opfClaimPowReward, claimPowRewardProof: default(ZkSigProof)),
+          OpProof(kind: opfClaimPowReward, claimPowRewardProof: default(ZkSigProof)),
+        ]))
+      claimOnlyTx = mkValidTx(SignedMantleTx(
+        tx: MantleTx(ops: @[createClaimPowRewardOp(claim)]),
+        opProofs: @[
+          OpProof(kind: opfClaimPowReward, claimPowRewardProof: default(ZkSigProof)),
+        ]))
+      builder = initBlockTxBuilder(state, testLedgerConfig, SlotNumber(2))
+    check:
+      builder.previewTip(intraTx, totalCost = 10).kind == TxPreviewKind.Ready
+      builder.previewTip(intraTx, totalCost = 10).tip == 40'u64
+      builder.previewTip(dupTx, totalCost = 0).kind == TxPreviewKind.Unpayable
+
+    var alreadyClaimed = state
+    alreadyClaimed.cryptarchiaLedger =
+      alreadyClaimed.cryptarchiaLedger.insertMintedUtxos([minted])
+    let replayBuilder = initBlockTxBuilder(alreadyClaimed, testLedgerConfig, SlotNumber(2))
+    check replayBuilder.previewTip(claimOnlyTx, totalCost = 0).kind ==
+      TxPreviewKind.Unpayable
+
 {.pop.}

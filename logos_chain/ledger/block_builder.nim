@@ -63,9 +63,12 @@ func previewTip*(
         return TxPreview(kind: TxPreviewKind.Unpayable)
     of ClaimPowReward:
       template claim: untyped = op.payload.claimPowReward
-      cs = cs.insertMintedUtxos([Utxo(
+      let u = Utxo(
         opId: opId(claim), outputIndex: 0,
-        note: Note(value: b.state.pow.epochReward, zkPublicKey: claim.publicKey))])
+        note: Note(value: b.state.pow.epochReward, zkPublicKey: claim.publicKey))
+      if u.id in cs.latestUtxos:
+        return TxPreview(kind: TxPreviewKind.Unpayable)
+      cs = cs.insertMintedUtxos([u])
     of Transfer:
       template tr: untyped = op.payload.transfer
       for inputId in tr.inputs.noteIds:
