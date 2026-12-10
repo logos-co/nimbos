@@ -11,8 +11,11 @@
 import
   stint,
   unittest2,
+  stew/endians2,
+  ../../logos_chain/core/crypto/types,
   ../../logos_chain/zk/pol_lottery,
-  ../../logos_chain/zk/poseidon2/hasher
+  ../../logos_chain/zk/poseidon2/hasher,
+  ./prover_helpers
 
 func fr(hex: string): FieldElement {.raises: [ValueError].} =
   frFromBytesLE(UInt256.fromHex(hex).toBytesLE).expect("below BN254 order")
@@ -52,5 +55,70 @@ suite "zk/pol_lottery":
 
   test "unsupported f is rejected":
     check lottery_constants(Ratio(num: 2, den: 30), 1000).isErr
+
+  test "evalLottery matches threshold ordering and rejects zero stake":
+    let
+      values = lottery_constants(
+        NonNegativeRatio(num: 1, den: 10), 100).expect("supported f")
+      nonce = fr("42")
+      noteId = fr("7")
+      sk = fr("99")
+    # Zero value yields threshold 0, so ticket < 0 is always false.
+    check not evalLottery(nonce, 1, noteId, sk, 0, values.t0, values.t1)
+    # With v = 100 (100% of totalStake = 100), threshold ≈ f * p (~10% of p),
+    # so scanning a small slot window finds both winning and losing slots.
+    var wins = 0
+    for s in 1'u64 .. 40'u64:
+      if evalLottery(nonce, s, noteId, sk, 100, values.t0, values.t1):
+        inc wins
+    check:
+      wins > 0
+      wins < 40
+      evalLottery(nonce, 1, noteId, sk, 100, values.t0, values.t1) ==
+        evalLottery(nonce, 1, noteId, sk, 100, values.t0, values.t1)
+
+  test "nonceContribution and rewardVoucher are deterministic and input-sensitive":
+    let
+      c1 = nonceContribution(10, fr("1"), fr("2"))
+      cm1 = rewardVoucher(fr("123"))
+    check:
+      c1 == nonceContribution(10, fr("1"), fr("2"))
+      c1 != nonceContribution(11, fr("1"), fr("2"))
+      c1 != nonceContribution(10, fr("3"), fr("2"))
+      c1 != nonceContribution(10, fr("1"), fr("4"))
+      cm1 == rewardVoucher(fr("123"))
+      cm1 != rewardVoucher(fr("124"))
+      cm1 != default(FieldElement)
+
+  test "evalLottery and nonceContribution match the PoL circuit fixture":
+    let
+      p = polFixtureInput()
+      signals = fixtureSignals(Circuit.Pol)
+      pk = zkPublicKeyFromSecret(p.secretKey)
+      noteIdTag = frFromBytesLE("NOTE_ID_V1".toOpenArrayByte(0, 9)).get
+      noteId = Poseidon2Hasher.digest([
+        noteIdTag,
+        p.noteTxHash,
+        frFromBytesLE(p.noteOutputNumber.toBytesLE).get,
+        frFromBytesLE(p.noteValue.toBytesLE).get,
+        pk,
+      ])
+    check:
+      evalLottery(
+        p.epochNonce, p.slotNumber, noteId, p.secretKey,
+        p.noteValue, p.lottery0, p.lottery1)
+      nonceContribution(p.slotNumber, noteId, p.secretKey) == signals[0]
+
+  test "rewardVoucher matches the PoC circuit fixture root":
+    let poc = pocFixtureInput()
+    var cur = rewardVoucher(poc.secretVoucher)
+    for i in 0 ..< TreeDepth:
+      let
+        sib = poc.voucherPath.siblings[i]
+        sibLeft = poc.voucherPath.selectors[TreeDepth - 1 - i]
+      cur =
+        if sibLeft: Poseidon2Hasher.compress(sib, cur)
+        else: Poseidon2Hasher.compress(cur, sib)
+    check cur == poc.voucherRoot
 
 {.pop.}

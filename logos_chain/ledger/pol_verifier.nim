@@ -12,7 +12,9 @@
 
 import
   ../core/types,
-  ../zk/pol
+  ../core/mantle/utxo,
+  ../zk/pol,
+  ./utxo_store
 
 export pol
 
@@ -55,5 +57,37 @@ proc verifyLeaderProof*(
       leaderPk2: pk2,
     )
   pol.verify(proof.proof, input)
+
+func buildPolWitnessInput*(
+    agedUtxos, latestUtxos: UtxoStore,
+    epochNonce, lottery0, lottery1: FieldElement,
+    slot: SlotNumber,
+    utxo: Utxo,
+    secretKey: FieldElement,
+    leaderKey: Ed25519PublicKey,
+): Opt[PolWitnessInput] =
+  ## Assemble PoL prover witness inputs for `utxo` at `slot`.
+  ## Returns `none` if `utxo` is absent from either `agedUtxos` or `latestUtxos`.
+  let
+    id = utxo.id
+    agedPath = ?agedUtxos.path(id)
+    latestPath = ?latestUtxos.path(id)
+    (pk1, pk2) = ed25519PkToFrPair(leaderKey)
+  ok(initPolWitnessInput(
+    slotNumber = slot,
+    epochNonce = epochNonce,
+    lottery0 = lottery0,
+    lottery1 = lottery1,
+    agedRoot = agedUtxos.root,
+    latestRoot = latestUtxos.root,
+    leaderPk1 = pk1,
+    leaderPk2 = pk2,
+    noteValue = utxo.note.value,
+    noteTxHash = frFromBytesLEModOrder(utxo.opId),
+    noteOutputNumber = utxo.outputIndex,
+    agedPath = agedPath,
+    latestPath = latestPath,
+    secretKey = secretKey,
+  ))
 
 {.pop.}
