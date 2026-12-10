@@ -115,6 +115,11 @@ proc processProposal*(
 
   discard bp.addProposalBlock(admittedBlk, id, preValidatedHeaderState)
 
+  if topologyStatus == TopologyStatus.Orphan:
+    debug "GossipSub buffered orphan proposal locally without relay",
+      blockId = idHex, slot = proposal.header.slot, src
+    return ValidationResult.Ignore
+
   debug "GossipSub accepted proposal into block queue",
     blockId = idHex, slot = proposal.header.slot, src
   ValidationResult.Accept

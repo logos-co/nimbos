@@ -642,4 +642,14 @@ suite "chain/block_processor":
     finally:
       await bp.stop()
 
+  asyncTest "processProposal returns Ignore for orphan proposals while buffering locally":
+    withProcessor(chain):
+      let
+        b1 = childBlock(genesisBlk.header, gid, SlotNumber(1), [])
+        p2 = childProposal(b1.header, blockId(b1.header), SlotNumber(2), [])
+        id2 = blockId(p2.header)
+      check:
+        bp.processProposal(p2, getRandomPeerId()) == ValidationResult.Ignore
+        waitUntil(bp.orphanPool.hasOrphan(id2))
+
 {.pop.}
