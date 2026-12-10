@@ -45,6 +45,15 @@ if defined(release) and not defined(disableLTO):
     # used for static libraries.
     discard
 
+  # https://github.com/nim-lang/Nim/issues/26698
+  # Can be removed when Ubuntu LTS 26.04 or newer assumed; 24.04 insufficient
+  #
+  # Due to https://github.com/nim-lang/Nim/issues/26943 cannot directly check
+  # for gcc here. Instead, check for Linux specifically:
+  if defined(linux):
+    switch("passC", "-fno-ipa-icf")
+    switch("passL", "-fno-ipa-icf")
+
 # Hidden visibility allows for better position-independent codegen - it also
 # resolves a build issue in BLST where otherwise private symbols would require
 # an unsupported relocation on PIE-enabled distros such as ubuntu - BLST itself
@@ -61,13 +70,16 @@ if defined(cwarnings):
     put("gcc.options.always", common_gcc_options)
     put("clang.options.always", common_gcc_options)
 
+# TODO enable when switching to Nim 2.4.4
+#--reportLargeStackObjects:131072
+
 if defined(limitStackUsage):
   # This limits stack usage of each individual function to 1MB - the option is
   # available on some GCC versions but not all - run with `-d:limitStackUsage`
   # and look for .su files in "./build/", "./nimcache/" or $TMPDIR that list the
   # stack size of each function.
-  switch("passC", "-fstack-usage -Werror=stack-usage=262144")
-  switch("passL", "-fstack-usage -Werror=stack-usage=262144")
+  switch("passC", "-fstack-usage -Werror=stack-usage=131072")
+  switch("passL", "-fstack-usage -Werror=stack-usage=131072")
 
 if defined(windows):
   # disable timestamps in Windows PE headers - https://wiki.debian.org/ReproducibleBuilds/TimestampsInPEBinaries
@@ -122,7 +134,6 @@ switch("passL", "-fno-omit-frame-pointer")
 
 --threads:on
 --opt:speed
---mm:refc
 --excessiveStackTrace:on
 # enable metric collection
 --define:metrics
@@ -171,8 +182,8 @@ switch("warningAsError", "CycleCreated:on")
 switch("warningAsError", "ImplicitDefaultValue:on")
 switch("warningAsError", "ImplicitTemplateRedefinition:on")
 switch("warningAsError", "InvalidCmpOp:on")
+switch("warningAsError", "LargeStackObject:on")
 switch("warningAsError", "LongLiterals:on")
-switch("warningAsError", "ProveField:on")
 switch("warningAsError", "StmtListLambda:on")
 switch("warningAsError", "UnreachableCode:on")
 switch("warningAsError", "UnreachableElse:on")
