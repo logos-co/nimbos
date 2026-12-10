@@ -138,7 +138,7 @@ when defined(windows):
       setupForeignThreadGc()
 
       gSvcStatusHandle = registerServiceCtrlHandler(
-        cast[LPWSTR](serviceName),
+        cast[LPWSTR](addr serviceName[0]),
         serviceControlHandler)
 
       gSvcStatus.dwServiceType = SERVICE_WIN32_OWN_PROCESS
