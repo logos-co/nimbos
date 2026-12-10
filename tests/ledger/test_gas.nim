@@ -227,7 +227,8 @@ suite "gas: tx execution gas and block limit":
     let
       vtx = mkValidTx(mkHashedSignedTx(tx, txHash))
       r = s.tryApplyTx(
-        vtx, epoch = EpochNumber(0), slot = 0'u64, cfg = testLedgerConfig, verifyPoq = acceptAllPoq)
+        vtx, epoch = EpochNumber(0), slot = 0'u64, cfg = testLedgerConfig,
+        verifyPoq = acceptAllPoq, verifyZk = verifyZkSig)
     check r.isOk
     let mf = s.mandatory_fees(vtx)
     check:
@@ -263,7 +264,8 @@ suite "gas: tx execution gas and block limit":
       vtx = mkValidTx(mkHashedSignedTx(tx, txHash))
     var s = mkState(@[])
     let r = s.tryApplyTx(
-      vtx, epoch = EpochNumber(0), slot = 0'u64, cfg = testLedgerConfig, verifyPoq = acceptAllPoq)
+      vtx, epoch = EpochNumber(0), slot = 0'u64, cfg = testLedgerConfig,
+      verifyPoq = acceptAllPoq, verifyZk = verifyZkSig)
     check r.isOk
     # 0 for the JIT config, plus 2 × 59 for the 2-of-2 config.
     check txExecutionGas(vtx).get == Gas(118)

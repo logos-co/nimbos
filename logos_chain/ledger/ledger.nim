@@ -14,7 +14,7 @@ import
   std/tables,
   ./[
     balance, types, cryptarchia_state, channel_state, mantle_state,
-    poq_verifier, epoch_state, fee_market, block_rewards, pow_state,
+    poq_verifier, epoch_state, fee_market, block_rewards, pow_state, zksig_verify,
   ],
   ./sdp/[registry, ops],
   ../core/mantle/gas,
@@ -24,7 +24,7 @@ import
 from ../core/crypto/types import ZkPublicKey
 export
   types, balance, cryptarchia_state, channel_state, mantle_state, epoch_state, registry,
-  poq_verifier, fee_market, block_rewards, gas, pow_state
+  poq_verifier, fee_market, block_rewards, gas, pow_state, zksig_verify
 
 type
   LedgerState* = object
@@ -255,6 +255,7 @@ proc tryApplyTx*(
     slot: SlotNumber,
     cfg: LedgerConfig,
     verifyPoq: ProofOfQuotaVerifier,
+    verifyZk: ZkSigVerifier,
 ): Result[Balance, LedgerError] =
   ## Applies one transaction in-place; the returned balance is the Transfer-only
   ## delta. `slot` is used by channel ops for sequencer rotation.
@@ -270,7 +271,7 @@ proc tryApplyTx*(
       let r =
         ?s.cryptarchiaLedger.tryApplyTransfer(
           s.sdp.state.serviceNotes, s.mantleLedger.channelNotes,
-          op.payload.transfer, proof.transferProof, tx.hash,
+          op.payload.transfer, proof.transferProof, tx.hash, verifyZk,
         )
       s.cryptarchiaLedger = r.state
       balance = ?balance.checkedAdd(r.balance)
@@ -418,6 +419,40 @@ func creditBlockRewards*(
   s.pow = ?s.pow.addPendingRefill(refill)
   ok(s)
 
+proc applyTxStep*(
+    s: var LedgerState,
+    tx: ValidSignedMantleTx,
+    epoch: EpochNumber,
+    slot: SlotNumber,
+    cfg: LedgerConfig,
+    totalCost: GasCost,
+    execGas, storageGas: Gas,
+    verifyPoq: ProofOfQuotaVerifier,
+    blockExecutionGas: var Gas,
+    totalFeeCollected: var GasCost,
+    totalFeeTip: var GasCost,
+    verifyZk: ZkSigVerifier,
+): Result[void, LedgerError] =
+  let txBalance = ?s.tryApplyTx(tx, epoch, slot, cfg, verifyPoq, verifyZk)
+  if not txBalance.covers(totalCost):
+    return err(InsufficientBalance)
+  totalFeeCollected = totalFeeCollected.checkedAdd(totalCost).valueOr:
+    return err(GasOverflow)
+  # tx_priority_tip = checked_uint64(tx_balance - tx_mandatory_fee): only
+  # the difference is narrowed — a wide balance with a small tip stays valid.
+  let tip = ?checked_uint64(?txBalance.checkedSub(totalCost.to(Balance)))
+  totalFeeTip = totalFeeTip.checkedAdd(tip).valueOr:
+    return err(GasOverflow)
+  blockExecutionGas = blockExecutionGas.checkedAdd(execGas).valueOr:
+    return err(GasOverflow)
+  if blockExecutionGas > MAX_EXECUTION_GAS_PER_BLOCK:
+    return err(TooMuchExecutionGas)
+  # Per-epoch usage counter driving the storage market (spec C_usage).
+  s.feeMarket.storageGasConsumedInEpoch =
+    s.feeMarket.storageGasConsumedInEpoch.checkedAdd(storageGas).valueOr:
+      return err(GasOverflow)
+  ok()
+
 proc tryApplyTxns*(
     state: sink LedgerState,
     txs: openArray[ValidSignedMantleTx],
@@ -425,6 +460,7 @@ proc tryApplyTxns*(
     blockId: BlockId,
     cfg: LedgerConfig,
     verifyPoq: ProofOfQuotaVerifier,
+    verifyZk: ZkSigVerifier = verifyZkSig,
 ): Result[LedgerState, LedgerError] =
   ## Applies a block's transactions in order under the state's active epoch;
   ## each tx's transfer surplus must cover its total gas cost.
@@ -436,26 +472,10 @@ proc tryApplyTxns*(
   # The state, not the caller, is the source of truth for the epoch.
   let epoch = s.epochs.activeEpoch.epoch
   for tx in txs:
-    let
-      (totalCost, execGas, storageGas) = ?s.mandatory_fees(tx)
-      txBalance = ?s.tryApplyTx(tx, epoch, slot, cfg, verifyPoq)
-    if not txBalance.covers(totalCost):
-      return err(InsufficientBalance)
-    totalFeeCollected = totalFeeCollected.checkedAdd(totalCost).valueOr:
-      return err(GasOverflow)
-    # tx_priority_tip = checked_uint64(tx_balance - tx_mandatory_fee): only
-    # the difference is narrowed — a wide balance with a small tip stays valid.
-    let tip = ?checked_uint64(?txBalance.checkedSub(totalCost.to(Balance)))
-    totalFeeTip = totalFeeTip.checkedAdd(tip).valueOr:
-      return err(GasOverflow)
-    blockExecutionGas = blockExecutionGas.checkedAdd(execGas).valueOr:
-      return err(GasOverflow)
-    if blockExecutionGas > MAX_EXECUTION_GAS_PER_BLOCK:
-      return err(TooMuchExecutionGas)
-    # Per-epoch usage counter driving the storage market (spec C_usage).
-    s.feeMarket.storageGasConsumedInEpoch =
-      s.feeMarket.storageGasConsumedInEpoch.checkedAdd(storageGas).valueOr:
-        return err(GasOverflow)
+    let (totalCost, execGas, storageGas) = ?s.mandatory_fees(tx)
+    ?applyTxStep(
+      s, tx, epoch, slot, cfg, totalCost, execGas, storageGas, verifyPoq,
+      blockExecutionGas, totalFeeCollected, totalFeeTip, verifyZk)
   s = ?s.creditBlockRewards(totalFeeCollected, totalFeeTip, cfg)
   s.feeMarket = s.feeMarket.updateExecutionMarket(blockExecutionGas)
   # Per-epoch load counter driving the Blend difficulty retarget.

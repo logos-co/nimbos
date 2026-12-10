@@ -119,7 +119,8 @@ suite "ledger/pow claim":
       anchor = anchorId()
       claim = mkClaim(anchor, fixtureKey)
     var s = mkState().applyBlock(1, anchor)
-    let r = s.tryApplyTx(claimTx(claim), 0, 2, testLedgerConfig, acceptAllPoq)
+    let r = s.tryApplyTx(
+      claimTx(claim), 0, 2, testLedgerConfig, acceptAllPoq, verifyZkSig)
     check:
       r.isOk
       s.latestUtxos.contains(claim.rewardNote.id)
@@ -149,7 +150,7 @@ suite "ledger/pow claim":
     empty.pow.genesisPool = 50
     var s1 = mkState(empty).applyBlock(1, anchors[0], cfg = empty)
     let r1 = s1.tryApplyTx(
-      claimTx(mkClaim(anchors[0], fixtureKey)), 0, 2, empty, acceptAllPoq)
+      claimTx(mkClaim(anchors[0], fixtureKey)), 0, 2, empty, acceptAllPoq, verifyZkSig)
     check:
       s1.pow.epochReward == 0'u64
       r1.error == PowRewardUnavailable
@@ -158,7 +159,7 @@ suite "ledger/pow claim":
     off.pow.rateNum = 0
     var s0 = mkState(off).applyBlock(1, anchors[0], cfg = off)
     let r0 = s0.tryApplyTx(
-      claimTx(mkClaim(anchors[0], fixtureKey)), 0, 2, off, acceptAllPoq)
+      claimTx(mkClaim(anchors[0], fixtureKey)), 0, 2, off, acceptAllPoq, verifyZkSig)
     check r0.error == PowRewardUnavailable
     # 1_000_000 * 50 div 100 = 500_000. The first claim leaves 500_000, which
     # covers one more reward exactly. The second claim empties the pool.
@@ -169,11 +170,11 @@ suite "ledger/pow claim":
       .applyBlock(3, anchors[2], cfg = half)
     let
       first = s2.tryApplyTx(
-        claimTx(mkClaim(anchors[0], fixtureKey)), 0, 4, half, acceptAllPoq)
+        claimTx(mkClaim(anchors[0], fixtureKey)), 0, 4, half, acceptAllPoq, verifyZkSig)
       second = s2.tryApplyTx(
-        claimTx(mkClaim(anchors[1], fixtureKey)), 0, 4, half, acceptAllPoq)
+        claimTx(mkClaim(anchors[1], fixtureKey)), 0, 4, half, acceptAllPoq, verifyZkSig)
       third = s2.tryApplyTx(
-        claimTx(mkClaim(anchors[2], fixtureKey)), 0, 4, half, acceptAllPoq)
+        claimTx(mkClaim(anchors[2], fixtureKey)), 0, 4, half, acceptAllPoq, verifyZkSig)
     check:
       first.isOk
       second.isOk
@@ -190,10 +191,13 @@ suite "ledger/pow claim":
       late = base
       last = base
     let
-      unknownResult = unknown.tryApplyTx(tx, 0, 2, testLedgerConfig, acceptAllPoq)
+      unknownResult = unknown.tryApplyTx(
+        tx, 0, 2, testLedgerConfig, acceptAllPoq, verifyZkSig)
       # 52 - 1 = 51 is above the window of 50.
-      lateResult = late.tryApplyTx(tx, 0, 52, testLedgerConfig, acceptAllPoq)
-      lastResult = last.tryApplyTx(tx, 0, 51, testLedgerConfig, acceptAllPoq)
+      lateResult = late.tryApplyTx(
+        tx, 0, 52, testLedgerConfig, acceptAllPoq, verifyZkSig)
+      lastResult = last.tryApplyTx(
+        tx, 0, 51, testLedgerConfig, acceptAllPoq, verifyZkSig)
     check:
       unknownResult.error == PowBlockOutsideWindow
       lateResult.error == PowBlockOutsideWindow
@@ -205,7 +209,8 @@ suite "ledger/pow claim":
       testValidGenesisTx(), genesisId, genesisNonce, testSdpRegistry(),
       testLedgerConfig).expect("genesis state")
     let r = s.tryApplyTx(
-      claimTx(mkClaim(genesisId, fixtureKey)), 0, 5, testLedgerConfig, acceptAllPoq)
+      claimTx(mkClaim(genesisId, fixtureKey)), 0, 5, testLedgerConfig,
+      acceptAllPoq, verifyZkSig)
     check r.isOk
 
   test "tryApplyTx accepts the previous epoch nonce and rejects an older one":
@@ -217,21 +222,24 @@ suite "ledger/pow claim":
     var s = mkState().applyBlock(10, mkId(0x10)).applyBlock(95, anchors[0])
       .tryApplyHeader(105, mkProof(), [], testLedgerConfig).expect("epoch 1")
     let previous = s.tryApplyTx(
-      claimTx(mkClaim(anchors[0], fixtureKey)), 1, 105, testLedgerConfig, acceptAllPoq)
+      claimTx(mkClaim(anchors[0], fixtureKey)), 1, 105, testLedgerConfig,
+      acceptAllPoq, verifyZkSig)
     check:
       s.epochs.activeEpoch.nonce != genesisNonce
       previous.isOk
     # In epoch 2 the genesis nonce is two epochs old.
     s = s.applyBlock(205, anchors[1])
     let older = s.tryApplyTx(
-      claimTx(mkClaim(anchors[1], fixtureKey)), 2, 210, testLedgerConfig, acceptAllPoq)
+      claimTx(mkClaim(anchors[1], fixtureKey)), 2, 210, testLedgerConfig,
+      acceptAllPoq, verifyZkSig)
     check older.error == PowEpochNonceMismatch
 
   test "tryApplyTx rejects a ticket that is not below the target":
     let anchor = anchorId(satisfying = false)
     var s = mkState().applyBlock(1, anchor)
     let r = s.tryApplyTx(
-      claimTx(mkClaim(anchor, fixtureKey)), 0, 2, testLedgerConfig, acceptAllPoq)
+      claimTx(mkClaim(anchor, fixtureKey)), 0, 2, testLedgerConfig,
+      acceptAllPoq, verifyZkSig)
     check r.error == PowTicketAboveTarget
 
   test "tryApplyTx rejects a ticket that was claimed":
@@ -241,9 +249,11 @@ suite "ledger/pow claim":
       anchor = anchorId()
       tx = claimTx(mkClaim(anchor, fixtureKey))
     var s = mkState().applyBlock(95, anchor)
-    let first = s.tryApplyTx(tx, 0, 96, testLedgerConfig, acceptAllPoq)
+    let first = s.tryApplyTx(
+      tx, 0, 96, testLedgerConfig, acceptAllPoq, verifyZkSig)
     s = s.tryApplyHeader(100, mkProof(), [], testLedgerConfig).expect("epoch 1")
-    let second = s.tryApplyTx(tx, 1, 101, testLedgerConfig, acceptAllPoq)
+    let second = s.tryApplyTx(
+      tx, 1, 101, testLedgerConfig, acceptAllPoq, verifyZkSig)
     check:
       first.isOk
       second.error == PowTicketClaimed
@@ -256,7 +266,7 @@ suite "ledger/pow claim":
     var s = mkState().applyBlock(1, anchor)
     let r = s.tryApplyTx(
       claimTx(mkClaim(anchor, otherKey)), 0, 2, testLedgerConfig,
-      acceptAllPoq)
+      acceptAllPoq, verifyZkSig)
     check r.error == PermanentInvalidTxProof
 
   test "tryApplyTxns retargets after the block":
@@ -283,7 +293,8 @@ suite "ledger/pow claim":
     let anchor = anchorId()
     var s = mkState().applyBlock(1, anchor)
     let r = s.tryApplyTx(
-      claimTx(mkClaim(anchor, fixtureKey)), 0, 2, testLedgerConfig, acceptAllPoq)
+      claimTx(mkClaim(anchor, fixtureKey)), 0, 2, testLedgerConfig,
+      acceptAllPoq, verifyZkSig)
     check:
       r.isOk
       s.pow.nullifiers.len == 1

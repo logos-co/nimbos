@@ -84,6 +84,7 @@ suite "tryApplyTransfer — error paths":
           op,
           sig = default(ZkSigProof),
           txHash = mkTxHash(),
+          verifyZk = verifyZkSig,
         )
       check:
         r.isErr
@@ -106,6 +107,7 @@ suite "tryApplyTransfer — error paths":
         op,
         sig = default(ZkSigProof),
         txHash = mkTxHash(),
+        verifyZk = verifyZkSig,
       )
     check:
       r.isErr
@@ -127,6 +129,7 @@ suite "tryApplyTransfer — error paths":
       op,
       sig = default(ZkSigProof),
       txHash = mkTxHash(),
+      verifyZk = verifyZkSig,
     )
     check:
       r.isErr
@@ -150,6 +153,7 @@ suite "tryApplyTransfer — error paths":
         op,
         sig = default(ZkSigProof),
         txHash = mkTxHash(),
+        verifyZk = verifyZkSig,
       )
     check:
       r.isErr
@@ -169,6 +173,7 @@ suite "tryApplyTransfer — error paths":
         op,
         sig = default(ZkSigProof),
         txHash = mkTxHash(),
+        verifyZk = verifyZkSig,
       )
     check:
       r.isErr
@@ -189,6 +194,7 @@ suite "tryApplyTransfer — error paths":
         op,
         sig = default(ZkSigProof),
         txHash = mkTxHash(),
+        verifyZk = verifyZkSig,
       )
     check:
       r.isErr
@@ -218,7 +224,8 @@ suite "tryApplyTransfer — happy paths (fixture-driven)":
         inputs: Inputs(noteIds: @[input.id]),
         outputs: Outputs(notes: @[mkNote(100, pkSeed = 2)]),
       )
-      r = s0.tryApplyTransfer(ServiceNotes.init(), ChannelNotes.init(), op, sig, txHash)
+      r = s0.tryApplyTransfer(
+        ServiceNotes.init(), ChannelNotes.init(), op, sig, txHash, verifyZkSig)
     check r.isOk
 
     let (s1, balance) = r.get
@@ -238,7 +245,8 @@ suite "tryApplyTransfer — happy paths (fixture-driven)":
             @[mkNote(30, pkSeed = 2), mkNote(30, pkSeed = 3), mkNote(40, pkSeed = 4)]
         ),
       )
-      r = s0.tryApplyTransfer(ServiceNotes.init(), ChannelNotes.init(), op, sig, txHash)
+      r = s0.tryApplyTransfer(
+        ServiceNotes.init(), ChannelNotes.init(), op, sig, txHash, verifyZkSig)
     check r.isOk
 
     let (s1, balance) = r.get
@@ -254,7 +262,8 @@ suite "tryApplyTransfer — happy paths (fixture-driven)":
       op = TransferPayload(
         inputs: Inputs(noteIds: @[input.id]), outputs: Outputs(notes: @[])
       )
-      r = s0.tryApplyTransfer(ServiceNotes.init(), ChannelNotes.init(), op, sig, txHash)
+      r = s0.tryApplyTransfer(
+        ServiceNotes.init(), ChannelNotes.init(), op, sig, txHash, verifyZkSig)
     check r.isOk
 
     let (s1, balance) = r.get
@@ -271,7 +280,8 @@ suite "tryApplyTransfer — happy paths (fixture-driven)":
         inputs: Inputs(noteIds: @[input.id]),
         outputs: Outputs(notes: @[mkNote(1, pkSeed = 2), mkNote(1, pkSeed = 3)]),
       )
-      r = s0.tryApplyTransfer(ServiceNotes.init(), ChannelNotes.init(), op, sig, txHash)
+      r = s0.tryApplyTransfer(
+        ServiceNotes.init(), ChannelNotes.init(), op, sig, txHash, verifyZkSig)
     check r.isOk
 
     let (s1, balance) = r.get
@@ -288,7 +298,8 @@ suite "tryApplyTransfer — happy paths (fixture-driven)":
         outputs:
           Outputs(notes: @[mkNote(4000, pkSeed = 2), mkNote(3000, pkSeed = 3)]),
       )
-      r = s0.tryApplyTransfer(ServiceNotes.init(), ChannelNotes.init(), op, sig, txHash)
+      r = s0.tryApplyTransfer(
+        ServiceNotes.init(), ChannelNotes.init(), op, sig, txHash, verifyZkSig)
     check r.isOk
 
     let (s1, balance) = r.get
@@ -306,7 +317,8 @@ suite "tryApplyTransfer — happy paths (fixture-driven)":
         inputs: Inputs(noteIds: @[input.id]),
         outputs: Outputs(notes: @[mkNote(100, pkSeed = 2)]),
       )
-    discard s0.tryApplyTransfer(ServiceNotes.init(), ChannelNotes.init(), op, sig, txHash)
+    discard s0.tryApplyTransfer(
+      ServiceNotes.init(), ChannelNotes.init(), op, sig, txHash, verifyZkSig)
 
     check:
       s0.len == preLen

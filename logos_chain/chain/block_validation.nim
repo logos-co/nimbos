@@ -86,6 +86,7 @@ template uncleHeaders*(b: AdmittedBlock): UncleHeaders = b.uncleHeaders
 
 template header*(blk: ValidBlock): Header = blk.header
 template signature*(blk: ValidBlock): Ed25519Signature = blk.signature
+template uncleHeaders*(blk: ValidBlock): UncleHeaders = blk.uncleHeaders
 template txs*(blk: ValidBlock): seq[ValidSignedMantleTx] = blk.txs
 
 func txBytesLen[T: AnyHashedSignedMantleTx](txs: openArray[T]): int =

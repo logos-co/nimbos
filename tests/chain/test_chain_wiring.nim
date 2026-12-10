@@ -231,6 +231,7 @@ suite "chain/epoch wiring (devnet deployment settings)":
       chain.ledger.state(id3_fork).get, ledgerConfig(ds),
       chain.currentWallclockSlot() + TxMaturitySlots,
       verifyPoq = verifyProofOfQuota,
+      verifyZk = verifyZkSig,
     )
     check:
       refs.len == 1
@@ -355,7 +356,8 @@ suite "chain/epoch wiring (devnet deployment settings)":
 
     # Proposal at slot 6500 crosses epoch 0 (epoch length = 6000 slots)
     let refs = chain.mempool.selectProposalReferences(
-      tipState, ledgerConfig(ds), SlotNumber(6500), verifyPoq = verifyProofOfQuota
+      tipState, ledgerConfig(ds), SlotNumber(6500),
+      verifyPoq = verifyProofOfQuota, verifyZk = verifyZkSig,
     )
     check:
       refs.len == 1
