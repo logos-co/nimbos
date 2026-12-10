@@ -47,7 +47,10 @@ if defined(release) and not defined(disableLTO):
 
   # https://github.com/nim-lang/Nim/issues/26698
   # Can be removed when Ubuntu LTS 26.04 or newer assumed; 24.04 insufficient
-  if defined(gcc):
+  #
+  # Due to https://github.com/nim-lang/Nim/issues/26943 cannot directly check
+  # for gcc here. Instead, check for Linux specifically:
+  if defined(linux):
     switch("passC", "-fno-ipa-icf")
     switch("passL", "-fno-ipa-icf")
 
