@@ -166,7 +166,7 @@ suite "core/mantle/tx_validation — stateless invariants":
       locators: @[],
       providerId: testKp.pubkey,
       zkId: mkZkPubKey(1),
-      lockedNoteId: mkUtxo(100, 1).id,
+      serviceNoteId: mkUtxo(100, 1).id,
     ))
     let r = validateMantleTxStateless(unhashedTx(op))
     check r.error == StatelessLedgerError.EmptyLocators
@@ -181,7 +181,7 @@ suite "core/mantle/tx_validation — stateless invariants":
       locators: locators,
       providerId: testKp.pubkey,
       zkId: mkZkPubKey(1),
-      lockedNoteId: mkUtxo(100, 1).id,
+      serviceNoteId: mkUtxo(100, 1).id,
     ))
     let r = validateMantleTxStateless(unhashedTx(op))
     check r.error == StatelessLedgerError.TooManyLocators
@@ -195,7 +195,7 @@ suite "core/mantle/tx_validation — stateless invariants":
       locators: @[badLoc],
       providerId: testKp.pubkey,
       zkId: mkZkPubKey(1),
-      lockedNoteId: mkUtxo(100, 1).id,
+      serviceNoteId: mkUtxo(100, 1).id,
     ))
     let r = validateMantleTxStateless(unhashedTx(op))
     check r.error == StatelessLedgerError.InvalidLocator
@@ -207,7 +207,7 @@ suite "core/mantle/tx_validation — stateless invariants":
       locators: @[validLoc],
       providerId: testKp.pubkey,
       zkId: mkZkPubKey(1),
-      lockedNoteId: mkUtxo(100, 1).id,
+      serviceNoteId: mkUtxo(100, 1).id,
     ))
     let body = MantleTx(ops: @[op])
     let txHash = mantleTxHash(body).get
@@ -240,7 +240,7 @@ suite "core/mantle/tx_validation — stateless invariants":
         locators: @[validLoc],
         providerId: SmallOrderForgery.key,
         zkId: mkZkPubKey(1),
-        lockedNoteId: mkUtxo(100, 1).id,
+        serviceNoteId: mkUtxo(100, 1).id,
       ))])
       forgedTx = SignedMantleTx(
         tx: forgedBody,

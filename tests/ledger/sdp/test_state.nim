@@ -47,11 +47,11 @@ suite "ledger/sdp/state":
     for declId, info in state.declarations.pairs:
       check:
         (info.service, info.providerId) in state.providers
-        info.lockedNoteId in state.lockedNotes
-      let declsInNote = state.lockedNotes.get(info.lockedNoteId).get()
+        info.serviceNoteId in state.serviceNotes
+      let declsInNote = state.serviceNotes.get(info.serviceNoteId).get()
       check declId in declsInNote
 
-  test "stores declarations and locked notes":
+  test "stores declarations and service notes":
     var state = SdpState.init()
     let
       declId = seedDeclId(1)
@@ -69,19 +69,19 @@ suite "ledger/sdp/state":
       declId in state.declarations
       getDeclaration(state, declId).get().created == EpochNumber(10)
 
-    state = addDeclarationToLockedNote(state, noteId, declId)
+    state = addDeclarationToServiceNote(state, noteId, declId)
     check:
-      noteId in state.lockedNotes
-      getLockedNote(state, noteId).get().len == 1
+      noteId in state.serviceNotes
+      getServiceNote(state, noteId).get().len == 1
 
     let otherDecl = seedDeclId(3)
-    state = addDeclarationToLockedNote(state, noteId, otherDecl)
-    check getLockedNote(state, noteId).get().len == 2
+    state = addDeclarationToServiceNote(state, noteId, otherDecl)
+    check getServiceNote(state, noteId).get().len == 2
 
-    state = removeDeclarationFromLockedNote(state, noteId, otherDecl)
-    check noteId in state.lockedNotes
-    state = removeDeclarationFromLockedNote(state, noteId, declId)
-    check noteId notin state.lockedNotes
+    state = removeDeclarationFromServiceNote(state, noteId, otherDecl)
+    check noteId in state.serviceNotes
+    state = removeDeclarationFromServiceNote(state, noteId, declId)
+    check noteId notin state.serviceNotes
 
     state = removeDeclaration(state, declId)
     check declId notin state.declarations
@@ -93,20 +93,20 @@ suite "ledger/sdp/state":
       noteId = seedNoteId(8)
     var info: DeclarationInfo
     info.service = ServiceType.bn
-    info.lockedNoteId = noteId
+    info.serviceNoteId = noteId
     info.withdrawAt = Opt.some(EpochNumber(5))
     state = insertDeclaration(state, declId, info)
-    state = addDeclarationToLockedNote(state, noteId, declId)
+    state = addDeclarationToServiceNote(state, noteId, declId)
 
     state = finalizeWithdrawals(state, 5)
     check:
       declId in state.declarations
-      noteId in state.lockedNotes
+      noteId in state.serviceNotes
 
     state = finalizeWithdrawals(state, 6)
     check:
       declId notin state.declarations
-      noteId notin state.lockedNotes
+      noteId notin state.serviceNotes
 
   test "finalizeWithdrawals removes a declaration when epochs are skipped":
     # Breaks if finalizeWithdrawals compares with ==.
@@ -116,14 +116,14 @@ suite "ledger/sdp/state":
     let
       declId = seedDeclId(13)
       noteId = seedNoteId(14)
-    info.lockedNoteId = noteId
+    info.serviceNoteId = noteId
     info.withdrawAt = Opt.some(EpochNumber(5))
     state = insertDeclaration(state, declId, info)
-    state = addDeclarationToLockedNote(state, noteId, declId)
+    state = addDeclarationToServiceNote(state, noteId, declId)
 
     state = finalizeWithdrawals(state, 8)
     check declId notin state.declarations
-    check noteId notin state.lockedNotes
+    check noteId notin state.serviceNotes
 
   test "finalizeWithdrawals keeps a declaration withdrawn at the epoch limit":
     # Breaks if the compare becomes `withdrawAt + 1 <= currentEpoch`, which
@@ -134,14 +134,14 @@ suite "ledger/sdp/state":
     let
       declId = seedDeclId(15)
       noteId = seedNoteId(16)
-    info.lockedNoteId = noteId
+    info.serviceNoteId = noteId
     info.withdrawAt = Opt.some(high(EpochNumber))
     state = insertDeclaration(state, declId, info)
-    state = addDeclarationToLockedNote(state, noteId, declId)
+    state = addDeclarationToServiceNote(state, noteId, declId)
 
     state = finalizeWithdrawals(state, high(EpochNumber))
     check declId in state.declarations
-    check noteId in state.lockedNotes
+    check noteId in state.serviceNotes
 
   test "SdpState preserves invariants across declare, active, withdraw, and finalization":
     var seeded1 = seedDeclaration(pkSeed = 1, declareEpoch = 1)
@@ -206,7 +206,7 @@ suite "ledger/sdp/state":
         serviceType: ServiceType.bn,
         locators: @[mkLocator(30305)],
         providerId: mkProvider(5),
-        lockedNoteId: utxo.id,
+        serviceNoteId: utxo.id,
         zkId: mkZkPubKey(6),
       )
     var
@@ -215,14 +215,14 @@ suite "ledger/sdp/state":
       sameNote = fresh
     sameZkId.zkId = seeded.declaration.zkId
     sameProvider.providerId = seeded.declaration.providerId
-    sameNote.lockedNoteId = seeded.declaration.lockedNoteId
+    sameNote.serviceNoteId = seeded.declaration.serviceNoteId
     check:
       execDeclare(seeded.registry, sameZkId, store, 3).error ==
         DuplicateDeclaration
       execDeclare(seeded.registry, sameProvider, store, 3).error ==
         DuplicateProviderId
       execDeclare(seeded.registry, sameNote, store, 3).error ==
-        LockedNoteServiceConflict
+        NoteAlreadyUsedForService
 
   test "a redeclaration starts a new nonce lifecycle and rejects the old nonces":
     # Fails if the declaration ID changes with the locators, or if a nonce

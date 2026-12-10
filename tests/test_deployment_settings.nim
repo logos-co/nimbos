@@ -96,6 +96,18 @@ cryptarchia:
     min_stake:
       threshold: 1
       timestamp: 0
+  pow_config:
+    reward:
+      genesis_pool: 50000000
+      minimum_difficulty: 19
+      ema_smoothing_factor: 9
+      ema_smoothing_precision: 10
+      target_claims_per_block: 1
+      rate_num: 1
+      rate_den: 10
+      pow_share: 10
+      share_den: 100
+      slot_window: 200
   gossipsub_protocol: /a/cryp
 """ & deploymentGenesisBlockMin & """
   faucet_pk: '0000000000000000000000000000000000000000000000000000000000000001'
@@ -173,6 +185,18 @@ cryptarchia:
     min_stake:
       threshold: 1
       timestamp: 0
+  pow_config:
+    reward:
+      genesis_pool: 50000000
+      minimum_difficulty: 19
+      ema_smoothing_factor: 9
+      ema_smoothing_precision: 10
+      target_claims_per_block: 1
+      rate_num: 1
+      rate_den: 10
+      pow_share: 10
+      share_den: 100
+      slot_window: 200
   gossipsub_protocol:
     - /a/cryp
 """ & deploymentGenesisBlockMin & """
@@ -640,5 +664,71 @@ mempool:
     check:
       v.isErr
       "overflows uint64" in v.error
+
+  test "validateDeploymentSettings: epoch length overflow":
+    var ds = parseDeploymentSettings(minimalValidYaml).get()
+    # The largest security_param whose base period fits uint64. The epoch is
+    # three base periods long, so its length does not fit.
+    ds.cryptarchia.securityParam =
+      int(uint64.high div ds.cryptarchia.slotActivationCoeff.den)
+    let v = validateDeploymentSettings(ds)
+    check:
+      v.isErr
+      "epoch length in slots overflows uint64" in v.error
+
+  test "parseDeploymentSettings reads pow_config.reward":
+    let ds = parseDeploymentSettings(minimalValidYaml).get()
+    template reward: untyped = ds.cryptarchia.powReward
+    check:
+      reward.genesisPool == 50_000_000'u64
+      reward.slotWindow == 200'u64
+    let
+      powStart = minimalValidYaml.find("  pow_config:")
+      powEnd = minimalValidYaml.find("  gossipsub_protocol:")
+      noPow = parseDeploymentSettings(
+        minimalValidYaml[0 ..< powStart] & minimalValidYaml[powEnd .. ^1])
+    check "missing or invalid path: cryptarchia.pow_config.reward.genesis_pool" in
+      noPow.error
+
+  test "validateDeploymentSettings rejects PoW values that break the reward arithmetic":
+    var spec = parseDeploymentSettings(minimalValidYaml).valueOr:
+      check false
+      return
+    # The values of Proof of Work 1.1.0, Parameters.
+    spec.cryptarchia.powReward = PowRewardSettings(
+      genesisPool: 50_000_000, minimumDifficulty: 26, emaSmoothingFactor: 9,
+      emaSmoothingPrecision: 10, targetClaimsPerBlock: 10, rateNum: 1,
+      rateDen: 200, powShare: 10, shareDen: 100, slotWindow: 300)
+    check validateDeploymentSettings(spec).isOk
+    template rejects(field, value: untyped, message: string) =
+      var ds = spec
+      ds.cryptarchia.powReward.field = value
+      check message in validateDeploymentSettings(ds).error
+    rejects(emaSmoothingFactor, 10, "ema_smoothing_factor must be < ema_smoothing_precision")
+    rejects(powShare, 101, "pow_share must be <= share_den")
+    rejects(rateNum, 201, "rate_num must be <= rate_den")
+    # A shift of 0 gives the cap p, above p - 1.
+    rejects(minimumDifficulty, 0, "cap above the floor and at most p - 1")
+    # p shr 251 is 6, at or below the floor of 9.
+    rejects(minimumDifficulty, 251, "cap above the floor and at most p - 1")
+    rejects(shareDen, 0, "share_den is a divisor")
+    rejects(rateDen, 0, "rate_den is a divisor")
+    rejects(targetClaimsPerBlock, 0, "target_claims_per_block is a divisor")
+    # The full fee as the share and the full pool as the rate are valid.
+    var full = spec
+    full.cryptarchia.powReward.powShare = 100
+    full.cryptarchia.powReward.rateNum = 200
+    check validateDeploymentSettings(full).isOk
+    # N_b is 3 in this config. With one factor of 2^64 - 1 the reward divisor
+    # fits 128 bits. With two it is 3 * (2^64 - 1)^2, above 2^128.
+    spec.cryptarchia.powReward.targetClaimsPerBlock = high(uint64)
+    check validateDeploymentSettings(spec).isOk
+    rejects(rateDen, high(uint64), "must fit 128 bits")
+
+  test "rewardTargetFloor is 1 without smoothing":
+    # max(1, ceil(0 / 10)) = 1.
+    let noSmoothing = PowRewardSettings(
+      emaSmoothingFactor: 0, emaSmoothingPrecision: 10)
+    check noSmoothing.rewardTargetFloor == 1'u64
 
 {.pop.}

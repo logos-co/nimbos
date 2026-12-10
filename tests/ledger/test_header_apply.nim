@@ -182,7 +182,7 @@ suite "ledger/header apply (epoch pipeline)":
           serviceType: ServiceType.bn,
           locators: @[mkLocator(30300 + int(seed))],
           providerId: mkProvider(seed),
-          lockedNoteId: default(NoteId),
+          serviceNoteId: default(NoteId),
           zkId: fe(uint64(seed)))
         declId = installTestDeclaration(registry, declaration, 0)
       installTestActive(

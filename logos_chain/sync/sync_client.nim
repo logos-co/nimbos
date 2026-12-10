@@ -18,7 +18,6 @@ import
   ./[framing, syncer_types, types]
 
 from ../core/types import Block, BlockId, blockId
-from ../networking/protocols import supportsProtocol
 from libp2p/crypto/ed25519/ed25519 import EdPublicKeySize, toBytes
 
 export types, block_processor, syncer_types
@@ -244,6 +243,11 @@ type
     peer: PeerId
     conn: Connection
     firstBlockId: BlockId
+
+func supportsProtocol(protoBook: ProtoBook, peerId: PeerId, proto: string): bool =
+  protoBook.book.withValue(peerId, protos):
+    return proto in protos[]
+  false
 
 proc select_peers*(syncer: Syncer): seq[PeerId] =
   let

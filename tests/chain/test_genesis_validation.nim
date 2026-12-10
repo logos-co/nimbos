@@ -38,7 +38,7 @@ func declareOn(
 ): DeclarationMessage =
   DeclarationMessage(
     serviceType: ServiceType.bn, locators: @[mkLocator(30303)],
-    providerId: mkProvider(providerSeed), lockedNoteId: noteId, zkId: zkId)
+    providerId: mkProvider(providerSeed), serviceNoteId: noteId, zkId: zkId)
 
 func inscriptionOf(tx: ValidGenesisMantleTx): ChannelInscribePayload =
   tx.tx.ops[1].payload.channelInscribe
@@ -66,7 +66,8 @@ proc twoNoteGenesis(
 proc genesisState(
     tx: ValidGenesisMantleTx, cfg = testLedgerConfig
 ): Result[LedgerState, LedgerError] =
-  LedgerState.fromGenesis(tx, default(FieldElement), testSdpRegistry(), cfg)
+  LedgerState.fromGenesis(
+    tx, default(Hash32), default(FieldElement), testSdpRegistry(), cfg)
 
 suite "chain/genesis validation: stage 1 (stateless)":
   test "accepts Transfer + Inscribe":
@@ -285,7 +286,7 @@ suite "chain/genesis validation: stage 3 (ledger state)":
 
   test "rejects a declaration on a note the Transfer did not create":
     let tx = testValidGenesisTx(declarations = [declareOn(fe(99), testZkPk())])
-    check genesisState(tx).error == LedgerError.LockedNoteNotFound
+    check genesisState(tx).error == LedgerError.ServiceNoteNotFound
 
   test "rejects a declaration below the minimum stake":
     let
@@ -300,7 +301,7 @@ suite "chain/genesis validation: stage 3 (ledger state)":
       noteId = genesisNoteId(testValidGenesisTx(), 0)
       declaration = declareOn(noteId, testZkPk())
       tx = testValidGenesisTx(declarations = [declaration, declaration])
-    check genesisState(tx).error == LedgerError.LockedNoteServiceConflict
+    check genesisState(tx).error == LedgerError.NoteAlreadyUsedForService
 
   test "rejects one declaration on two notes":
     # The declaration id excludes the note, so the second note reaches the

@@ -56,7 +56,7 @@ func `==`*(a, b: CryptarchiaState): bool =
 
 func applyTransferState*(
     s: sink CryptarchiaState,
-    lockedNotes: LockedNotes,
+    serviceNotes: ServiceNotes,
     channelNotes: ChannelNotes,
     op: TransferPayload,
 ): Result[
@@ -72,8 +72,8 @@ func applyTransferState*(
     pks = newSeqOfCap[ZkPublicKey](op.inputs.noteIds.len)
 
   for inputId in op.inputs.noteIds:
-    if inputId in lockedNotes:
-      return err(LockedNote)
+    if inputId in serviceNotes:
+      return err(ServiceNote)
     # A channel note is owned by its channel and only CHANNEL_TRANSFER or
     # CHANNEL_WITHDRAW may move it.
     if channelNotes.isChannelNote(inputId):
@@ -95,7 +95,7 @@ func applyTransferState*(
 
 proc tryApplyTransfer*(
     s: sink CryptarchiaState,
-    lockedNotes: LockedNotes,
+    serviceNotes: ServiceNotes,
     channelNotes: ChannelNotes,
     op: TransferPayload,
     sig: ZkSigProof,
@@ -105,14 +105,14 @@ proc tryApplyTransfer*(
   ## ZkSig over the collected input pks. Returns
   ## `(new_state, sum(inputs) − sum(outputs))`. The returned balance may be
   ## positive (surplus → fees), zero (balanced), or negative (deficit).
-  let r = ?s.applyTransferState(lockedNotes, channelNotes, op)
+  let r = ?s.applyTransferState(serviceNotes, channelNotes, op)
   ?verifyZkSig(sig, txHash, r.pks)
   ok((r.state, r.balance))
 
 func insertMintedUtxos*(
     s: sink CryptarchiaState, minted: openArray[Utxo]
 ): CryptarchiaState =
-  ## Inserts header-minted reward notes into the live UTXO set, in order.
+  ## Inserts minted reward notes into the live UTXO set, in order.
   for u in minted:
     s.utxos = s.utxos.insert(u.id, u).store
   s

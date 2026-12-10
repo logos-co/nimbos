@@ -45,7 +45,7 @@ suite "validateChannelDeposit — structural checks (no VK)":
         metadata: @[],
       )
       r = validateChannelDeposit(
-        chans, ChannelNotes.init(), cs, LockedNotes.init(), op,
+        chans, ChannelNotes.init(), cs, ServiceNotes.init(), op,
         default(ZkSigProof), mkTxHash())
     check r.error == ChannelNotFound
 
@@ -59,11 +59,11 @@ suite "validateChannelDeposit — structural checks (no VK)":
         channel: cid, inputs: Inputs(noteIds: @[missing.id]), metadata: @[],
       )
       r = validateChannelDeposit(
-        chans, ChannelNotes.init(), cs, LockedNotes.init(), op,
+        chans, ChannelNotes.init(), cs, ServiceNotes.init(), op,
         default(ZkSigProof), mkTxHash())
     check r.error == InvalidNote
 
-  test "locked input → LockedNote":
+  test "service note input → ServiceNote":
     let
       cid = mkChannelId(4)
       chans = mkChanStore(cid)
@@ -72,11 +72,11 @@ suite "validateChannelDeposit — structural checks (no VK)":
       op = ChannelDepositPayload(
         channel: cid, inputs: Inputs(noteIds: @[input.id]), metadata: @[],
       )
-      locked = LockedNotes.init().insert(input.id, initHashSet[DeclarationId]())
+      serviceNotes = ServiceNotes.init().insert(input.id, initHashSet[DeclarationId]())
       r = validateChannelDeposit(
-        chans, ChannelNotes.init(), cs, locked, op,
+        chans, ChannelNotes.init(), cs, serviceNotes, op,
         default(ZkSigProof), mkTxHash())
-    check r.error == LockedNote
+    check r.error == ServiceNote
 
   test "input already owned by a channel → ChannelNoteSpend":
     let
@@ -90,7 +90,7 @@ suite "validateChannelDeposit — structural checks (no VK)":
         channel: cid, inputs: Inputs(noteIds: @[input.id]), metadata: @[],
       )
       r = validateChannelDeposit(
-        chans, notes, cs, LockedNotes.init(), op,
+        chans, notes, cs, ServiceNotes.init(), op,
         default(ZkSigProof), mkTxHash())
     check r.error == ChannelNoteSpend
 
@@ -139,7 +139,7 @@ suite "applyChannelDeposit — consume and re-create (no verify)":
       released = applyChannelWithdraw(deposited.channelNotes, withdrawOp)
         .expect("owned by cid")
       replay = validateChannelDeposit(
-        chans, released, deposited.cs, LockedNotes.init(), depositOp,
+        chans, released, deposited.cs, ServiceNotes.init(), depositOp,
         default(ZkSigProof), mkTxHash())
     check replay.error == InvalidNote
 
@@ -172,7 +172,7 @@ suite "MantleState.tryApplyChannelDeposit — verify wrapper (fixture-driven)":
         channel: cid, inputs: Inputs(noteIds: @[input.id]), metadata: @[],
       )
       r = m.tryApplyChannelDeposit(
-        cs, LockedNotes.init(), op,
+        cs, ServiceNotes.init(), op,
         sig = default(ZkSigProof), txHash = mkTxHash())
     check r.error == VerifierNotInitialised
 
@@ -187,7 +187,7 @@ suite "MantleState.tryApplyChannelDeposit — verify wrapper (fixture-driven)":
         channel: cid, inputs: Inputs(noteIds: @[input.id]), metadata: @[],
       )
       r = m.tryApplyChannelDeposit(
-        cs, LockedNotes.init(), op,
+        cs, ServiceNotes.init(), op,
         sig = default(ZkSigProof), txHash = mkTxHash())
     check r.error == PermanentInvalidTxProof
 
@@ -203,7 +203,7 @@ suite "MantleState.tryApplyChannelDeposit — verify wrapper (fixture-driven)":
       op = ChannelDepositPayload(
         channel: cid, inputs: Inputs(noteIds: @[input.id]), metadata: @[],
       )
-      r = m.tryApplyChannelDeposit(cs, LockedNotes.init(), op, sig, txHash)
+      r = m.tryApplyChannelDeposit(cs, ServiceNotes.init(), op, sig, txHash)
     check r.isOk
     let
       (newMs, newCs) = r.get

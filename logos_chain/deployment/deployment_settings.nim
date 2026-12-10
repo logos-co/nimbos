@@ -16,12 +16,15 @@ import
   std/strutils,
   confutils/defs,
   stew/io2,
+  stint,
   yaml/dom,
   ./deployment_settings_helpers
 
+from ../consensus/clock import
+  EpochSchedule, blocksForSlots, epochLength, slotsForBlocks
 from ../core/mantle/primitives import EpochNumber, NumberOfEpochs, TokenValue
 from ../core/types import createGenesisHeader
-from ../zk/pol_lottery import isSupportedLotteryF
+from ../zk/pol_lottery import Bn254POrder, isSupportedLotteryF
 
 export
   dom,
@@ -75,6 +78,18 @@ type
     bn*: BnServiceParams
     minStake*: MinStake
 
+  PowRewardSettings* = object
+    genesisPool*: uint64 ## POW_REWARD_POOL_GENESIS
+    minimumDifficulty*: uint32 ## n in REWARD_TARGET_CAP = p // 2**n
+    emaSmoothingFactor*: uint64 ## F
+    emaSmoothingPrecision*: uint64 ## P
+    targetClaimsPerBlock*: uint64
+    rateNum*: uint64
+    rateDen*: uint64
+    powShare*: uint64
+    shareDen*: uint64
+    slotWindow*: uint64 ## WINDOW, in slots
+
   CryptarchiaDeploymentSettings = object
     epochConfig*: EpochConfig
     securityParam*: int
@@ -82,10 +97,11 @@ type
     slotActivationCoeff*: NonNegativeRatio ## f — exact rational, no float
     learningRate*: NonNegativeRatio ## beta — parsed exactly from the decimal scalar
     sdpConfig*: SdpConfig
+    powReward*: PowRewardSettings
     gossipsubProtocol*: string
     genesisState*: GenesisState
 
-  TimeDeploymentSettings* = object
+  TimeDeploymentSettings = object
     slotDuration*: Duration
 
   MempoolDeploymentSettings = object
@@ -129,12 +145,37 @@ func validateDeploymentSettingsStructure(root: YamlNode): Result[void, string] =
   needPath(["cryptarchia", "sdp_config", "service_params", "BN", "inactivity_period"])
   needPath(["cryptarchia", "sdp_config", "service_params", "BN", "epoch"])
   needPath(["cryptarchia", "sdp_config", "min_stake", "threshold"])
+  needPath(["cryptarchia", "pow_config", "reward", "genesis_pool"])
+  needPath(["cryptarchia", "pow_config", "reward", "minimum_difficulty"])
+  needPath(["cryptarchia", "pow_config", "reward", "ema_smoothing_factor"])
+  needPath(["cryptarchia", "pow_config", "reward", "ema_smoothing_precision"])
+  needPath(["cryptarchia", "pow_config", "reward", "target_claims_per_block"])
+  needPath(["cryptarchia", "pow_config", "reward", "rate_num"])
+  needPath(["cryptarchia", "pow_config", "reward", "rate_den"])
+  needPath(["cryptarchia", "pow_config", "reward", "pow_share"])
+  needPath(["cryptarchia", "pow_config", "reward", "share_den"])
+  needPath(["cryptarchia", "pow_config", "reward", "slot_window"])
   needPath(["cryptarchia", "gossipsub_protocol"])
   needPath(["cryptarchia", "faucet_pk"])
   ? validateCryptarchiaGenesisYaml(root)
   needPath(["time", "slot_duration"])
   needPath(["mempool", "pubsub_topic"])
   ok()
+
+func powRewardSettingsFromYaml(root: YamlNode): Result[PowRewardSettings, string] =
+  template path(key: string): untyped =
+    ["cryptarchia", "pow_config", "reward", key]
+  ok(PowRewardSettings(
+    genesisPool: ? reqUInt64(root, path("genesis_pool")),
+    minimumDifficulty: ? reqUInt32(root, path("minimum_difficulty")),
+    emaSmoothingFactor: ? reqUInt64(root, path("ema_smoothing_factor")),
+    emaSmoothingPrecision: ? reqUInt64(root, path("ema_smoothing_precision")),
+    targetClaimsPerBlock: ? reqUInt64(root, path("target_claims_per_block")),
+    rateNum: ? reqUInt64(root, path("rate_num")),
+    rateDen: ? reqUInt64(root, path("rate_den")),
+    powShare: ? reqUInt64(root, path("pow_share")),
+    shareDen: ? reqUInt64(root, path("share_den")),
+    slotWindow: ? reqUInt64(root, path("slot_window"))))
 
 func deploymentSettingsFromYaml(root: YamlNode): Result[DeploymentSettings, string] =
   let parsedGenesis = ? parseDeploymentGenesisState(root)
@@ -192,6 +233,7 @@ func deploymentSettingsFromYaml(root: YamlNode): Result[DeploymentSettings, stri
           threshold: ? reqUInt64(root, ["cryptarchia", "sdp_config", "min_stake", "threshold"]),
         )
       ),
+      powReward: ? powRewardSettingsFromYaml(root),
       gossipsubProtocol: ? reqScalar(root, ["cryptarchia", "gossipsub_protocol"]),
       genesisState: parsedGenesis
     ),
@@ -202,6 +244,37 @@ func deploymentSettingsFromYaml(root: YamlNode): Result[DeploymentSettings, stri
       pubsubTopic: ? reqScalar(root, ["mempool", "pubsub_topic"])
     )
   ))
+
+func epochSchedule*(c: CryptarchiaDeploymentSettings): EpochSchedule =
+  ## The epoch phases over the base period. Requires positive
+  ## `security_param` and `f`.
+  EpochSchedule(
+    basePeriodLength:
+      slotsForBlocks(uint64(c.securityParam), c.slotActivationCoeff),
+    stakeDistributionStabilization:
+      uint64(c.epochConfig.epochStakeDistributionStabilization),
+    nonceBuffer: uint64(c.epochConfig.epochPeriodNonceBuffer),
+    nonceStabilization: uint64(c.epochConfig.epochPeriodNonceStabilization))
+
+func expectedBlocksPerEpoch*(c: CryptarchiaDeploymentSettings): uint64 =
+  ## `EXPECTED_BLOCKS_PER_EPOCH`: the epoch length in slots times `f`.
+  blocksForSlots(c.epochSchedule.epochLength, c.slotActivationCoeff)
+
+func rewardTargetCap*(settings: PowRewardSettings): UInt256 =
+  ## `REWARD_TARGET_CAP`: the field modulus shifted right by `minimum_difficulty`.
+  if settings.minimumDifficulty >= 256:
+    0.u256
+  else:
+    Bn254POrder shr int(settings.minimumDifficulty)
+
+func rewardTargetFloor*(settings: PowRewardSettings): uint64 =
+  ## `REWARD_TARGET_FLOOR`: max(1, ceil(F / (P - F))). Requires `F < P`.
+  # ceil(F / d) is (F + d - 1) div d. With d = P - F the dividend is P - 1,
+  # so no sum can overflow.
+  let
+    f = settings.emaSmoothingFactor
+    p = settings.emaSmoothingPrecision
+  max(1'u64, (p - 1) div (p - f))
 
 proc parseDeploymentSettings*(text: string): Result[DeploymentSettings, string] =
   let root = ? parseDeploymentSettingsYaml(text)
@@ -238,6 +311,16 @@ func validateDeploymentSettings*(ds: DeploymentSettings): Result[void, string] =
     uint64(ds.cryptarchia.securityParam) <= uint64.high div ds.cryptarchia.slotActivationCoeff.den,
     "cryptarchia: security_param * slot_activation_coeff denominator overflows uint64"
   )
+  # The epoch length is computed in uint64, which wraps. A wrapped length
+  # gives wrong epoch boundaries, and an expected block count of 0 makes the
+  # PoW reward divide by 0.
+  let ec = ds.cryptarchia.epochConfig
+  need(
+    (uint64(ec.epochStakeDistributionStabilization).u256 +
+      uint64(ec.epochPeriodNonceBuffer).u256 +
+      uint64(ec.epochPeriodNonceStabilization).u256) *
+      ds.cryptarchia.epochSchedule.basePeriodLength.u256 <= high(uint64).u256,
+    "cryptarchia: epoch length in slots overflows uint64")
   need(isSupportedLotteryF(ds.cryptarchia.slotActivationCoeff),
     "cryptarchia.slot_activation_coeff must have pinned lottery constants")
   need(ds.cryptarchia.learningRate.num > 0, "cryptarchia.learning_rate must be > 0")
@@ -245,12 +328,47 @@ func validateDeploymentSettings*(ds: DeploymentSettings): Result[void, string] =
     "cryptarchia.learning_rate denominator must be > 0")
   need(ds.cryptarchia.sdpConfig.bn.inactivityPeriod >= 2,
     "cryptarchia.sdp_config.service_params.BN.inactivity_period must be >= 2")
+  template reward: untyped = ds.cryptarchia.powReward
+  # Proof of Work, Parameters: "F < P". P - F is a divisor of the floor.
+  # https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/proof-of-work.md#parameters
+  need(reward.emaSmoothingFactor < reward.emaSmoothingPrecision,
+    "cryptarchia.pow_config.reward.ema_smoothing_factor must be < ema_smoothing_precision")
+  need(reward.shareDen > 0,
+    "cryptarchia.pow_config.reward.share_den is a divisor and must be > 0")
+  need(reward.rateDen > 0,
+    "cryptarchia.pow_config.reward.rate_den is a divisor and must be > 0")
+  need(reward.targetClaimsPerBlock > 0,
+    "cryptarchia.pow_config.reward.target_claims_per_block is a divisor and must be > 0")
+  # Proof of Work 1.1.1, Parameters, a proposed revision (logos-lips#551):
+  # "EPOCH_POW_DISTRIBUTION_RATE_NUM must be at most
+  # EPOCH_POW_DISTRIBUTION_RATE_DEN". The reward is then at most the pool.
+  # https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/proof-of-work.md#parameters
+  need(reward.rateNum <= reward.rateDen,
+    "cryptarchia.pow_config.reward.rate_num must be <= rate_den")
+  # Proof of Work 1.1.1, Reward Pool, a proposed revision (logos-lips#551):
+  # the reward per claim is computed in unsigned 128-bit integers, and the
+  # arithmetic is checked. The three factors of the divisor are uint64, so
+  # their product can need 192 bits.
+  need(
+    reward.rateDen.u256 * reward.targetClaimsPerBlock.u256 *
+      ds.cryptarchia.expectedBlocksPerEpoch.u256 <= stuint(high(UInt128), 256),
+    "cryptarchia.pow_config.reward: rate_den * target_claims_per_block * " &
+      "expected blocks per epoch must fit 128 bits")
+  # The pool takes at most the full fee, so the net fee is not negative.
+  need(reward.powShare <= reward.shareDen,
+    "cryptarchia.pow_config.reward.pow_share must be <= share_den")
+  # Proof of Work, Parameters: REWARD_TARGET_CAP is above REWARD_TARGET_FLOOR
+  # and at most p - 1.
+  let cap = reward.rewardTargetCap
+  need(cap > reward.rewardTargetFloor.u256 and cap <= Bn254POrder - 1.u256,
+    "cryptarchia.pow_config.reward.minimum_difficulty must give a cap " &
+      "above the floor and at most p - 1")
   need(ds.network.kademliaProtocolName.len > 0, "empty network.kademlia_protocol_name")
   need(ds.network.identifyProtocolName.len > 0, "empty network.identify_protocol_name")
   need(ds.network.chainSyncProtocolName.len > 0, "empty network.chain_sync_protocol_name")
   # Sub-second durations would truncate to a zero slot length; the spec pins
   # slot length at 1 second:
-  # https://github.com/logos-co/logos-lips/blob/663ae35d59d834784dd086cc5f14ec35e8dbecf5/docs/blockchain/raw/cryptarchia-v1-protocol.md#constants
+  # https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/cryptarchia-v1-protocol.md#constants
   need(ds.time.slotDuration >= 1.seconds, "time.slot_duration must be at least 1s")
   need(ds.mempool.pubsubTopic.len > 0, "empty mempool.pubsub_topic")
   need(ds.cryptarchia.gossipsubProtocol.len > 0, "empty cryptarchia.gossipsub_protocol")

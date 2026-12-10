@@ -49,7 +49,7 @@ suite "Kad discovery — peerstore, rtable, peer pool":
     let
       node = await startTestNode("kad-discovery-rtable-test", maxPeers = 16)
 
-      kad = node.mountedProtocols.kad
+      kad = node.kad
     check:
       not isNil(kad)
       not hasRoutingPeers(kad)
@@ -112,7 +112,7 @@ suite "Kad discovery — peerstore, rtable, peer pool":
     let
       node = await startTestNode("kad-lookup-walk-test", maxPeers = 8)
 
-      kad = node.mountedProtocols.kad
+      kad = node.kad
       remotePeerId = getRandomPeerId()
     check kad.rtable.insert(remotePeerId)
 
@@ -130,7 +130,7 @@ suite "Kad discovery — peerstore, rtable, peer pool":
       listener = await startTestNode("kad-boot-listener", maxPeers = 8)
       dialer = await startTestNode("kad-boot-dialer", maxPeers = 8)
 
-      kad = dialer.mountedProtocols.kad
+      kad = dialer.kad
       bInfo = PeerInfo(
         peerId: listener.switch.peerInfo.peerId,
         addrs: listener.switch.peerInfo.addrs
@@ -141,7 +141,7 @@ suite "Kad discovery — peerstore, rtable, peer pool":
       dialed = true
       try:
         let conn = await dialer.switch.dial(
-          b.peerId, b.addrs, kadCodec(LogosNetworkKind.Testnet))
+          b.peerId, b.addrs, TestKadProtocolName)
         not isNil(conn)
       except CancelledError as exc:
         raise exc
@@ -158,7 +158,7 @@ suite "Kad discovery — peerstore, rtable, peer pool":
   asyncTest "kadBootstrap: handles failed bootstrap dial without error":
     let
       node = await startTestNode("kad-bootstrap-fail-test", maxPeers = 8)
-      kad = node.mountedProtocols.kad
+      kad = node.kad
       bPid = getRandomPeerId()
       bAddr = MultiAddress.init("/ip4/127.0.0.1/udp/4333/quic-v1").tryGet()
       bInfo = PeerInfo(peerId: bPid, addrs: @[bAddr])

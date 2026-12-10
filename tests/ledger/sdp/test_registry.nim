@@ -75,7 +75,7 @@ suite "ledger/sdp/registry — epoch snapshots":
       DeclarationInfo(
         service: ServiceType.bn,
         providerId: mkProvider(1),
-        lockedNoteId: default(NoteId),
+        serviceNoteId: default(NoteId),
         zkId: default(ZkPublicKey),
         locators: @[],
         created: 1,
@@ -126,7 +126,7 @@ suite "ledger/sdp/registry — epoch snapshots":
       DeclarationInfo(
         service: ServiceType.bn,
         providerId: mkProvider(1),
-        lockedNoteId: default(NoteId),
+        serviceNoteId: default(NoteId),
         zkId: default(ZkPublicKey),
         locators: @[],
         created: 2,

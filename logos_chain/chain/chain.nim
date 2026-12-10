@@ -12,6 +12,7 @@
 import
   chronicles,
   results,
+  stint,
   ../core/types,
   ../consensus/[clock, consensus_state],
   ../deployment/deployment_settings,
@@ -83,20 +84,33 @@ func isRecoverable*(kind: BlockApplyErrorKind): bool =
 func ledgerConfig*(settings: DeploymentSettings): LedgerConfig =
   ## Epoch-machinery configuration from validated deployment settings
   ## (schedule arithmetic requires positive `security_param`, phases, `f`).
-  let c = settings.cryptarchia
+  let
+    c = settings.cryptarchia
+    reward = c.powReward
+    # Each supported `f` is 1 / den. So N_b is the phase sum times
+    # `security_param`, which is 3 or more, and the reward divisor is not zero.
+    expectedBlocksPerEpoch = c.expectedBlocksPerEpoch
   LedgerConfig(
-    epochSchedule: EpochSchedule(
-      basePeriodLength:
-        slotsForBlocks(uint64(c.securityParam), c.slotActivationCoeff),
-      stakeDistributionStabilization:
-        uint64(c.epochConfig.epochStakeDistributionStabilization),
-      nonceBuffer: uint64(c.epochConfig.epochPeriodNonceBuffer),
-      nonceStabilization: uint64(c.epochConfig.epochPeriodNonceStabilization)),
+    epochSchedule: c.epochSchedule,
     slotActivationCoeff: c.slotActivationCoeff,
     learningRateFixed: fixedPoint(c.learningRate),
     faucetPk: Opt.some(c.genesisState.faucetZkPublicKey),
     uncleWindowSlots:
-      slotsForBlocks(uint64(c.uncleReferenceWindowInBlock), c.slotActivationCoeff))
+      slotsForBlocks(uint64(c.uncleReferenceWindowInBlock), c.slotActivationCoeff),
+    pow: PowRewardConfig(
+      genesisPool: reward.genesisPool,
+      rateNum: reward.rateNum,
+      # Config load guarantees that the product fits 128 bits.
+      rateDenominator: reward.rateDen.u128 * reward.targetClaimsPerBlock.u128 *
+        expectedBlocksPerEpoch.u128,
+      powShare: reward.powShare,
+      shareDen: reward.shareDen,
+      rewardTargetCap: reward.rewardTargetCap,
+      rewardTargetFloor: stuint(reward.rewardTargetFloor, 512),
+      emaSmoothingFactor: stuint(reward.emaSmoothingFactor, 512),
+      emaSmoothingPrecision: stuint(reward.emaSmoothingPrecision, 512),
+      targetClaimsPerBlock: stuint(reward.targetClaimsPerBlock, 512),
+      window: reward.slotWindow))
 
 func init*(
     T: type Chain,
@@ -143,7 +157,8 @@ proc init*(
       settings.cryptarchia.sdpConfig,
       blendRewardsParams(settings, cfg.epochSchedule.epochLength))
     genesisState = LedgerState.fromGenesis(
-        validGenesisTx, param.epochNonce, sdp, cfg).valueOr:
+        validGenesisTx, blockId(genesisBlock.header), param.epochNonce, sdp,
+        cfg).valueOr:
       return err("chain: failed to build the genesis state: " & $error)
   ok(T.init(
     genesisBlock,
@@ -298,7 +313,7 @@ func shouldRemember(err: LedgerError): bool =
     false
   of LedgerError.ParentNotFound,
       LedgerError.InvalidNote,
-      LedgerError.LockedNote,
+      LedgerError.ServiceNote,
       LedgerError.InvalidProofOfLeadership,
       LedgerError.BalanceOutOfRange,
       LedgerError.UnsupportedOp,
@@ -306,14 +321,14 @@ func shouldRemember(err: LedgerError): bool =
       LedgerError.TooMuchExecutionGas,
       LedgerError.DuplicateDeclaration,
       LedgerError.DuplicateProviderId,
-      LedgerError.LockedNoteNotFound,
+      LedgerError.ServiceNoteNotFound,
       LedgerError.InsufficientStake,
-      LedgerError.LockedNoteServiceConflict,
+      LedgerError.NoteAlreadyUsedForService,
       LedgerError.MissingServiceParameters,
       LedgerError.DeclarationNotFound,
       LedgerError.AlreadyWithdrawn,
       LedgerError.InvalidNonce,
-      LedgerError.DeclarationNotInLockedNote,
+      LedgerError.DeclarationNotInServiceNote,
       LedgerError.TargetEpochNotSet,
       LedgerError.InvalidEpoch,
       LedgerError.UnknownProvider,
@@ -329,7 +344,12 @@ func shouldRemember(err: LedgerError): bool =
       LedgerError.DuplicatedVoucherNullifier,
       LedgerError.RewardsRootMismatch,
       LedgerError.InvalidSlot,
-      LedgerError.TotalStakeOverflow:
+      LedgerError.TotalStakeOverflow,
+      LedgerError.PowRewardUnavailable,
+      LedgerError.PowBlockOutsideWindow,
+      LedgerError.PowEpochNonceMismatch,
+      LedgerError.PowTicketAboveTarget,
+      LedgerError.PowTicketClaimed:
     true
 
 func shouldRemember(err: StatelessLedgerError): bool =

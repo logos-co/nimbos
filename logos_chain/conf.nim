@@ -99,7 +99,9 @@ type
       name: "log-file" .}: Option[OutFile]
 
     logosNetwork* {.
-      desc: "Logos Chain network: mainnet (production) or testnet (dev/test)"
+      desc: "Logos Chain network kind: mainnet (production) or testnet (dev/test). " &
+            "It sets the default data directory, and testnet permits private " &
+            "addresses in AutoNAT"
       defaultValue: Mainnet
       defaultValueDesc: "mainnet"
       name: "network" .}: LogosNetworkKind
@@ -297,13 +299,23 @@ type
         defaultValueDesc: "<platform data>/logos-blockchain-circuits/<version>"
         name: "circuits-dir" .}: InputDir
 
-  ## Networking settings extracted from ``LBNodeConf`` at node startup and passed
-  ## to the libp2p stack without threading the full CLI config object.
+  EraNetworkConfig* = object
+    ## Protocol name and topics that are bound to one era of the chain.
+    chainSyncProtocol*: string
+    mempoolTopic*: string
+    proposalTopic*: string
+
   NetworkConfig* = object
+    ## Network settings from ``LBNodeConf`` and ``DeploymentSettings``. The node
+    ## makes them one time at startup.
     listenAddress*: Option[IpAddress]
     quicPort*: Port
     announcedAddresses*: seq[MultiAddress]
-    logosNetwork*: LogosNetworkKind
+    kadProtocolName*: string
+    identifyProtocolName*: string
+    # The node layer reads these names; the libp2p stack does not. They are
+    # here so that all network names have one source.
+    era*: EraNetworkConfig
     maxPeers*: int
     hardMaxPeers*: Option[int]
     agentString*: string
@@ -371,12 +383,18 @@ func announcedAddresses*(
     addresses.add(ep)
   addresses
 
-func networkConfig*(config: LBNodeConf): NetworkConfig =
+func networkConfig*(config: LBNodeConf, deployment: DeploymentSettings): NetworkConfig =
   NetworkConfig(
     listenAddress: config.listenAddress,
     quicPort: config.quicPort,
     announcedAddresses: announcedAddresses(config.advertisedAddresses, config.quicPort),
-    logosNetwork: config.logosNetwork,
+    kadProtocolName: deployment.network.kademliaProtocolName,
+    identifyProtocolName: deployment.network.identifyProtocolName,
+    era: EraNetworkConfig(
+      chainSyncProtocol: deployment.network.chainSyncProtocolName,
+      mempoolTopic: deployment.mempool.pubsubTopic,
+      proposalTopic: deployment.cryptarchia.gossipsubProtocol,
+    ),
     maxPeers: config.maxPeers,
     hardMaxPeers: config.hardMaxPeers,
     agentString: config.agentString,

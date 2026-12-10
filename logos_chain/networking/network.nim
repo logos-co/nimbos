@@ -16,13 +16,14 @@ import
   bincode,
   chronos, chronicles, chronicles/chronos_tools, metrics, results,
   stew/[byteutils, io2],
-  libp2p/[peerinfo, multiaddress, builders],
+  libp2p/[peerinfo, multiaddress, builders, peeraddrpolicy],
   libp2p/protocols/connectivity/autonatv2/server,
+  libp2p/protocols/kademlia,
   libp2p/protocols/pubsub/[gossipsub, rpc/message],
   libp2p/stream/connection,
 
   # Local networking modules
-  ./[discovery, protocols, peer_pool, peer_scores],
+  ./[discovery, peer_pool, peer_scores],
 
   # Logos chain core modules
   ../[version, conf]
@@ -32,7 +33,7 @@ from libp2p/crypto/ed25519/ed25519 import EdPrivateKey, fromSeed
 export
   tables, chronos, version, multiaddress, peerinfo,
   connection, bincode, results,
-  discovery, protocols, peer_pool, peer_scores
+  discovery, peer_pool, peer_scores
 
 logScope:
   topics = "networking"
@@ -74,7 +75,7 @@ type
     seenTable: Table[PeerId, SeenItem]
     outboundTable: Table[PeerId, OutboundConnStage]
     connEvents: Table[PeerId, AsyncEvent]
-    mountedProtocols*: MountedProtocols
+    kad*: KadDHT
     rng*: ref HmacDrbgContext
     peers: Table[PeerId, Peer]
     announcedAddresses*: seq[MultiAddress]
@@ -554,7 +555,7 @@ proc new(T: type LBP2PNode,
          switch: Switch, pubsub: GossipSub,
          announcedAddresses: openArray[MultiAddress],
          bootstrapPeers: openArray[PeerAddr],
-         mountedProtocols: MountedProtocols,
+         kad: KadDHT,
          rng: ref HmacDrbgContext): T =
   when not defined(local_testnet):
     let connectTimeout = chronos.minutes(1)
@@ -570,7 +571,7 @@ proc new(T: type LBP2PNode,
     # Its important here to create AsyncQueue with limited size, otherwise
     # it could produce HIGH cpu usage.
     connQueue: newAsyncQueue[PeerAddr](ConcurrentConnections),
-    mountedProtocols: mountedProtocols,
+    kad: kad,
     rng: rng,
     connectTimeout: connectTimeout,
     announcedAddresses: @announcedAddresses,
@@ -723,7 +724,7 @@ proc runKadDiscoveryLookupLoop(node: LBP2PNode) {.async: (raises: [CancelledErro
   while true:
     if node.peerPool.len < node.wantedPeers or
         node.peerPool.lenCurrent({PeerType.Outgoing}) < minOutPeers(node.wantedPeers):
-      await node.mountedProtocols.kad.kadDiscoveryLookupWalk(node.switch.rng)
+      await node.kad.kadDiscoveryLookupWalk(node.switch.rng)
 
     await sleepAsync(KadDiscoveryLookupPeriod)
 
@@ -733,7 +734,7 @@ proc runKadDiscoveryEnqueueLoop(node: LBP2PNode) {.async: (raises: [CancelledErr
     if node.peerPool.len < node.wantedPeers or
         node.peerPool.lenCurrent({PeerType.Outgoing}) < minOutPeers(node.wantedPeers):
       let
-        kad = node.mountedProtocols.kad
+        kad = node.kad
         (discoveredCount, queuedCount) =
           await enqueueKadDiscoveredPeers(
             kad,
@@ -778,7 +779,7 @@ func connectedPeerIds*(node: LBP2PNode): seq[PeerId] =
 
 proc discoveredPeerIds*(node: LBP2PNode): seq[PeerId] =
   ## Returns PeerIds of unconnected Kademlia-discovered peers eligible for outbound dial.
-  collectKadDiscoveredPeers(node.mountedProtocols.kad, node.switch, node.peerPool)
+  collectKadDiscoveredPeers(node.kad, node.switch, node.peerPool)
     .filterIt(not node.isSeen(it) and it notin node.outboundTable)
 
 proc waitForBootstrapPeers*(
@@ -845,13 +846,13 @@ proc start*(node: LBP2PNode) {.async: (raises: [CancelledError]).} =
   let kadBootstrapInfos = node.bootstrapPeers.mapIt(
     PeerInfo(peerId: it.peerId, addrs: it.addrs)
   )
-  if not isNil(node.mountedProtocols.kad):
+  if not isNil(node.kad):
     if kadBootstrapInfos.len > 0:
       notice "Starting Kad DHT with bootstrap peers",
         bootstrapPeers = kadBootstrapInfos.len
       debug "Bootstrapping Kad DHT instance"
       await kadBootstrap(
-        node.mountedProtocols.kad, kadBootstrapInfos,
+        node.kad, kadBootstrapInfos,
         proc(b: PeerInfo): Future[bool].Raising([CancelledError]) =
           connectViaConnQueue(
             node,
@@ -866,7 +867,7 @@ proc start*(node: LBP2PNode) {.async: (raises: [CancelledError]).} =
   if node.bootstrapPeers.len == 0:
     notice "No libp2p bootstrap multiaddrs configured"
 
-  if not isNil(node.mountedProtocols.kad):
+  if not isNil(node.kad):
     debug "Starting Kad discovery loops (lookup + enqueue)"
     let
       lookupFut = node.runKadDiscoveryLookupLoop()
@@ -881,8 +882,8 @@ proc start*(node: LBP2PNode) {.async: (raises: [CancelledError]).} =
 
 proc stop*(node: LBP2PNode) {.async: (raises: [CancelledError]).} =
   var waitedFutures: seq[FutureBase] = @[]
-  if not isNil(node.mountedProtocols.kad):
-    waitedFutures.add FutureBase(node.mountedProtocols.kad.stop())
+  if not isNil(node.kad):
+    waitedFutures.add FutureBase(node.kad.stop())
   if not isNil(node.pubsub):
     waitedFutures.add FutureBase(node.pubsub.stop())
   waitedFutures.add FutureBase(node.switch.stop())
@@ -1002,6 +1003,9 @@ proc newSwitch(
     .withNoise()
     .withMaxConnections(config.maxPeers)
     .withAgentVersion(config.agentString)
+    # The libp2p version in use sends a fixed Identify protocol version. A
+    # libp2p version that sends the configured value needs no change here.
+    .withProtoVersion(config.identifyProtocolName)
     .withQuicTransport()
     # AutoNAT v2 dial-back opens a transient second session to a peer we may
     # already be connected to (the bootstrap link). The default per-peer cap
@@ -1037,11 +1041,6 @@ proc createLBP2PNode*(
 
   let
     switch = ?newSwitch(config, netKeys.seckey, hostAddress, rng, announcedAddresses)
-    ident =
-      try:
-        mountIdentifyProtocol(switch, switch.peerInfo, config.logosNetwork)
-      except LPError as exc:
-        return err("Cannot mount Logos Identify protocols: " & exc.msg)
     addressPolicy =
       if config.autonatAllowPrivateAddresses:
         noPrivateAddressPolicy
@@ -1049,10 +1048,9 @@ proc createLBP2PNode*(
         publicRoutableAddressPolicy
     kad =
       try:
-        mountKadProtocol(switch, config.logosNetwork, switch.rng, addressPolicy)
+        mountKadProtocol(switch, config.kadProtocolName, switch.rng, addressPolicy)
       except LPError as exc:
         return err("Cannot mount Logos Kad protocols: " & exc.msg)
-    mounted = MountedProtocols(kad: kad, identify: ident)
 
   func msgIdProvider(m: messages.Message): Result[seq[byte], ValidationResult] =
     ok(gossipId(m.data, m.topic))
@@ -1112,7 +1110,7 @@ proc createLBP2PNode*(
 
   let node = LBP2PNode.new(
     config, switch, pubsub, announcedAddresses, bootstrapPeers,
-    mountedProtocols = mounted,
+    kad = kad,
     rng = rng,
   )
 

@@ -35,7 +35,7 @@ suite "MantleState.tryApplyChannelTransfer":
       op = ChannelTransferPayload(
         channel: cid, inputs: Inputs(noteIds: @[note.id]), outputs: Outputs(notes: @[out0, out1]))
       r = m.tryApplyChannelTransfer(
-        cs, LockedNotes.init(), op, twoOfTwo(kp1, kp2, txHash), txHash)
+        cs, ServiceNotes.init(), op, twoOfTwo(kp1, kp2, txHash), txHash)
     check r.isOk
     let
       (newMs, newCs) = r.get
@@ -59,7 +59,7 @@ suite "MantleState.tryApplyChannelTransfer":
       op = ChannelTransferPayload(
         channel: cid, inputs: Inputs(noteIds: @[note.id]), outputs: Outputs(notes: @[mkNote(101, pkSeed = 5)]))
       r = m.tryApplyChannelTransfer(
-        cs, LockedNotes.init(), op, ChannelMultiSigProof(), mkTxHash())
+        cs, ServiceNotes.init(), op, ChannelMultiSigProof(), mkTxHash())
     check r.error == UnbalancedTransfer
 
   test "outputs worth less than the inputs → UnbalancedTransfer":
@@ -71,7 +71,7 @@ suite "MantleState.tryApplyChannelTransfer":
       op = ChannelTransferPayload(
         channel: cid, inputs: Inputs(noteIds: @[note.id]), outputs: Outputs(notes: @[mkNote(99, pkSeed = 5)]))
       r = m.tryApplyChannelTransfer(
-        cs, LockedNotes.init(), op, ChannelMultiSigProof(), mkTxHash())
+        cs, ServiceNotes.init(), op, ChannelMultiSigProof(), mkTxHash())
     check r.error == UnbalancedTransfer
 
   test "output sum past uint64 → BalanceOutOfRange":
@@ -84,7 +84,7 @@ suite "MantleState.tryApplyChannelTransfer":
         channel: cid, inputs: Inputs(noteIds: @[note.id]),
         outputs: Outputs(notes: @[mkNote(uint64.high, pkSeed = 5), mkNote(2, pkSeed = 6)]))
       r = m.tryApplyChannelTransfer(
-        cs, LockedNotes.init(), op, ChannelMultiSigProof(), mkTxHash())
+        cs, ServiceNotes.init(), op, ChannelMultiSigProof(), mkTxHash())
     check r.error == BalanceOutOfRange
 
   test "channel doesn't exist → ChannelNotFound":
@@ -97,7 +97,7 @@ suite "MantleState.tryApplyChannelTransfer":
         channel: mkChannelId(0xFF), inputs: Inputs(noteIds: @[note.id]),
         outputs: Outputs(notes: @[mkNote(100, pkSeed = 5)]))
       r = m.tryApplyChannelTransfer(
-        cs, LockedNotes.init(), op, ChannelMultiSigProof(), mkTxHash())
+        cs, ServiceNotes.init(), op, ChannelMultiSigProof(), mkTxHash())
     check r.error == ChannelNotFound
 
   test "input that is not a channel note → NotAChannelNote":
@@ -109,7 +109,7 @@ suite "MantleState.tryApplyChannelTransfer":
       op = ChannelTransferPayload(
         channel: cid, inputs: Inputs(noteIds: @[note.id]), outputs: Outputs(notes: @[mkNote(100, pkSeed = 5)]))
       r = m.tryApplyChannelTransfer(
-        cs, LockedNotes.init(), op, ChannelMultiSigProof(), mkTxHash())
+        cs, ServiceNotes.init(), op, ChannelMultiSigProof(), mkTxHash())
     check r.error == NotAChannelNote
 
   test "input owned by another channel → NotAChannelNote":
@@ -122,7 +122,7 @@ suite "MantleState.tryApplyChannelTransfer":
     var m = seedMantle(cid, [])
     m.channelNotes = seedChannelNotes([(note: note, channel: mkChannelId(0xB0))])
     let r = m.tryApplyChannelTransfer(
-      cs, LockedNotes.init(), op, ChannelMultiSigProof(), mkTxHash())
+      cs, ServiceNotes.init(), op, ChannelMultiSigProof(), mkTxHash())
     check r.error == NotAChannelNote
 
   test "input missing from the UTXO set → InvalidNote":
@@ -134,10 +134,10 @@ suite "MantleState.tryApplyChannelTransfer":
       op = ChannelTransferPayload(
         channel: cid, inputs: Inputs(noteIds: @[note.id]), outputs: Outputs(notes: @[mkNote(100, pkSeed = 5)]))
       r = m.tryApplyChannelTransfer(
-        cs, LockedNotes.init(), op, ChannelMultiSigProof(), mkTxHash())
+        cs, ServiceNotes.init(), op, ChannelMultiSigProof(), mkTxHash())
     check r.error == InvalidNote
 
-  test "locked input → LockedNote":
+  test "service note input → ServiceNote":
     let
       cid = mkChannelId(11)
       note = mkUtxo(value = 100, pkSeed = 1)
@@ -145,10 +145,10 @@ suite "MantleState.tryApplyChannelTransfer":
       cs = CryptarchiaState.init([note])
       op = ChannelTransferPayload(
         channel: cid, inputs: Inputs(noteIds: @[note.id]), outputs: Outputs(notes: @[mkNote(100, pkSeed = 5)]))
-      locked = LockedNotes.init().insert(note.id, initHashSet[DeclarationId]())
+      serviceNotes = ServiceNotes.init().insert(note.id, initHashSet[DeclarationId]())
       r = m.tryApplyChannelTransfer(
-        cs, locked, op, ChannelMultiSigProof(), mkTxHash())
-    check r.error == LockedNote
+        cs, serviceNotes, op, ChannelMultiSigProof(), mkTxHash())
+    check r.error == ServiceNote
 
   test "signature count != transferThreshold → ThresholdUnmet":
     let
@@ -166,7 +166,7 @@ suite "MantleState.tryApplyChannelTransfer":
         signatures: @[sign(kp1.seckey, txHash)],
         indexes: @[ChannelKeyIndex(0)],
       )
-      r = m.tryApplyChannelTransfer(cs, LockedNotes.init(), op, proof, txHash)
+      r = m.tryApplyChannelTransfer(cs, ServiceNotes.init(), op, proof, txHash)
     check r.error == ThresholdUnmet
 
   test "OOB sig index → InvalidTxProof":
@@ -185,7 +185,7 @@ suite "MantleState.tryApplyChannelTransfer":
         signatures: @[sign(kp1.seckey, txHash), sign(kp2.seckey, txHash)],
         indexes: @[ChannelKeyIndex(0), ChannelKeyIndex(99)],
       )
-      r = m.tryApplyChannelTransfer(cs, LockedNotes.init(), op, proof, txHash)
+      r = m.tryApplyChannelTransfer(cs, ServiceNotes.init(), op, proof, txHash)
     check r.error == InvalidTxProof
 
   test "tampered signature → InvalidTxProof":
@@ -207,7 +207,7 @@ suite "MantleState.tryApplyChannelTransfer":
         ],
         indexes: @[ChannelKeyIndex(0), ChannelKeyIndex(1)],
       )
-      r = m.tryApplyChannelTransfer(cs, LockedNotes.init(), op, proof, txHash)
+      r = m.tryApplyChannelTransfer(cs, ServiceNotes.init(), op, proof, txHash)
     check r.error == InvalidTxProof
 
   test "preserves LeaderState":
@@ -226,7 +226,7 @@ suite "MantleState.tryApplyChannelTransfer":
       op = ChannelTransferPayload(
         channel: cid, inputs: Inputs(noteIds: @[note.id]), outputs: Outputs(notes: @[mkNote(100, pkSeed = 5)]))
       r = m.tryApplyChannelTransfer(
-        cs, LockedNotes.init(), op, twoOfTwo(kp1, kp2, txHash), txHash)
+        cs, ServiceNotes.init(), op, twoOfTwo(kp1, kp2, txHash), txHash)
     check:
       r.isOk
       r.get.cs.leader == leader
@@ -276,6 +276,6 @@ suite "channel notes lifecycle":
     check:
       afterWithdraw.isEmpty
       afterTransfer.cs.applyTransferState(
-        LockedNotes.init(), afterWithdraw, spend).isOk
+        ServiceNotes.init(), afterWithdraw, spend).isOk
 
 {.pop.}

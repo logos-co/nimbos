@@ -9,7 +9,7 @@
 ## half (parent linkage, slot ordering, wallclock bound, leader proof verification
 ## called during `tryApplyHeader` in `ledger.nim`) is owned by the `Chain.tryApplyBlock`
 ## composition: ledger `prepareUpdate` plus `ConsensusState.addHeaderAndTryUpdateTip`.
-## Spec: [Block Construction, Validation and Execution v1.3.0](https://github.com/logos-co/logos-lips/blob/663ae35d59d834784dd086cc5f14ec35e8dbecf5/docs/blockchain/raw/bedrock-v1.1-block-construction.md)
+## Spec: [Block Construction, Validation and Execution v1.3.0](https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/bedrock-v1.1-block-construction.md)
 
 {.push raises: [], gcsafe.}
 
@@ -26,7 +26,7 @@ export StatelessLedgerError
 
 from ../core/types import
   Block, BlockTxs, Proposal, body_root, ExpectedBedrockVersion,
-  MaxBlockSize, MaxUncles, asSeq, len, header, BlockId,
+  MaxBlockSize, MaxUncles, asSeq, len, header, BlockId, blockId,
   Header, UncleHeaders, encode, MaxBlockTxs,
   createGenesisHeader, verify_signature
 from ../core/mantle/tx_hashing import
@@ -300,7 +300,7 @@ proc prepareBlockUpdate*(
 ): Result[LedgerState, BlockValidationError] =
   ## Executes state transitions via `ledger.prepareUpdate` on a validated block.
   var prepared = ledger.prepareUpdate(
-    blk.header.slot, headerState, blk.txs
+    blk.header.slot, blockId(blk.header), headerState, blk.txs
   ).valueOr:
     return err(BlockValidationError(
       kind: BlockValidationErrorKind.TransactionsRejected,

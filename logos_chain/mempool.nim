@@ -8,7 +8,7 @@
 ## In-memory transaction pool for Mantle transactions.
 ## Transactions are stored in insertion order and dynamically evaluated against
 ## active LedgerState base fee rates during block proposal construction.
-## Spec: [Execution Market — Block Construction](https://github.com/logos-co/logos-lips/blob/4deef612ce1ae1776167daf8779d4abae953201b/docs/blockchain/raw/execution-market.md#block-builder-mechanism-block-construction)
+## Spec: [Execution Market — Block Construction](https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/execution-market.md#block-builder-mechanism-block-construction)
 
 {.push raises: [], gcsafe.}
 

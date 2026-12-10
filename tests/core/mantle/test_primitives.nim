@@ -209,7 +209,7 @@ suite "core/mantle/primitives":
     var fe: FieldElement
     fe = slotToFr(123'u64)
     check:
-      encodeLockedNoteId(fe) == encodeFieldElement(fe)
+      encodeServiceNoteId(fe) == encodeFieldElement(fe)
       encodeRewardsRoot(fe) == encodeFieldElement(fe)
       encodeVoucherNullifier(fe) == encodeFieldElement(fe)
       encodePublicKey(fe) == encodeZkPublicKey(fe)
