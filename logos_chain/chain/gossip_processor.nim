@@ -63,7 +63,7 @@ proc processProposal*(
 
   # The topology check runs before admission, so a proposal that cannot be
   # applied costs no signature check.
-  checkTopology(proposal.header, bp.consensus, bp.ledger).isOkOr:
+  let topologyStatus = checkTopology(proposal.header, bp.consensus, bp.ledger).valueOr:
     # A slot not after the parent slot is invalid for each node. An unviable
     # fork depends on the local view.
     if error.kind == BlockApplyErrorKind.InvalidStructure:
@@ -93,7 +93,32 @@ proc processProposal*(
         blockId = idHex, error = $error, src
       return ValidationResult.Reject
 
-  discard bp.addProposalBlock(admittedBlk, id)
+  if bp.isQueueFull:
+    debug "GossipSub ignored proposal: block processor queue full",
+      blockId = idHex, queueLen = bp.queueLen, src
+    return ValidationResult.Ignore
+
+  # Verify PoL before returning `Accept` whenever the parent state is present,
+  # so zero-stake junk proposals are rejected and not relayed or queued.
+  var preValidatedHeaderState = Opt.none(LedgerState)
+  if topologyStatus == TopologyStatus.ParentPresent:
+    let hs = validatePol(admittedBlk, bp.ledger).valueOr:
+      if shouldRemember(error.ledgerError):
+        bp.orphanPool.reject(id)
+        debug "GossipSub rejected proposal: invalid proof of leadership",
+          blockId = idHex, err = $error.ledgerError, src
+        return ValidationResult.Reject
+      debug "GossipSub ignored proposal: PoL check failed",
+        blockId = idHex, err = $error.ledgerError, src
+      return ValidationResult.Ignore
+    preValidatedHeaderState = Opt.some(hs)
+
+  discard bp.addProposalBlock(admittedBlk, id, preValidatedHeaderState)
+
+  if topologyStatus == TopologyStatus.Orphan:
+    debug "GossipSub buffered orphan proposal locally without relay",
+      blockId = idHex, slot = proposal.header.slot, src
+    return ValidationResult.Ignore
 
   debug "GossipSub accepted proposal into block queue",
     blockId = idHex, slot = proposal.header.slot, src
