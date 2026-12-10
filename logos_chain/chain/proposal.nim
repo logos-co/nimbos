@@ -16,7 +16,7 @@ import
   chronicles,
   ../consensus/consensus_state,
   ../core/types,
-  ../ledger/[block_builder, ledger],
+  ../ledger/[block_tx_builder, ledger],
   ../mempool,
   ./block_store,
   ./uncle_selection

@@ -14,14 +14,14 @@ import
   unittest2,
   libp2p/crypto/ed25519/ed25519,
   ../../logos_chain/core/mantle/[operations, primitives, proofs, tx_hashing, tx_types, utxo],
-  ../../logos_chain/ledger/[block_builder, ledger],
+  ../../logos_chain/ledger/[block_tx_builder, ledger],
   ../../logos_chain/utils/dynamic_merkle_tree,
   ../core/mantle/test_helpers,
   ./sdp/test_helpers,
   ./test_helpers,
   ../testutil
 
-suite "ledger/block_builder":
+suite "ledger/block_tx_builder":
   test "previewTip classifies ready, shortfall, missing, locked, invalid claim, and intra-tx withdraw":
     var cid: ChannelId
     cid[0] = 42
