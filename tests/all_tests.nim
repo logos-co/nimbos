@@ -18,6 +18,7 @@ import
   ./networking/test_network_connection,
   ./networking/test_net_keys,
   ./test_api_handlers,
+  ./test_conf,
   ./test_deployment_settings,
   ./test_era_schedule_yaml,
   ./test_fork_choice_lifecycle,

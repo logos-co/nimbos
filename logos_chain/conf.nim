@@ -15,12 +15,12 @@ import
   confutils/toml/defs as confTomlDefs,
   toml_serialization/std/net as confTomlNet,
   toml_serialization/std/uri as confTomlUri,
-  stew/io2,
+  stew/[byteutils, io2],
   json_serialization, json_serialization/std/net as jsnet,
   libp2p/multiaddress,
   ./deployment/deployment_settings,
   ./binary_common,
-  ./zk/circuits
+  ./zk/[circuits, poseidon2/hasher]
 
 from std/os import getDataDir, `/`
 
@@ -111,59 +111,6 @@ type
       abbr: "d"
       name: "data-dir" .}: Option[OutDir]
 
-    validatorsDirFlag* {.
-      desc: "A directory containing validator keystores"
-      name: "validators-dir" .}: Option[InputDir]
-
-    verifyingWeb3Signers* {.
-      desc: "Remote Web3Signer URL that will be used as a source of validators"
-      name: "verifying-web3-signer-url" .}: seq[Uri]
-
-    provenBlockProperties* {.
-      desc: "The field path of a block property that will be sent for verification to the verifying Web3Signer (for example \".execution_payload.fee_recipient\")"
-      name: "proven-block-property" .}: seq[string]
-
-    web3Signers* {.
-      desc: "Remote Web3Signer URL that will be used as a source of validators"
-      name: "web3-signer-url" .}: seq[Uri]
-
-    web3signerUpdateInterval* {.
-      desc: "Number of seconds between validator list updates"
-      name: "web3-signer-update-interval"
-      defaultValue: 3600 .}: Natural
-
-    secretsDirFlag* {.
-      desc: "A directory containing validator keystore passwords"
-      name: "secrets-dir" .}: Option[InputDir]
-
-    eraDirFlag* {.
-      hidden
-      desc: "A directory containing era files"
-      name: "era-dir" .}: Option[InputDir]
-
-    web3ForcePolling* {.
-      hidden
-      name: "web3-force-polling" .}: Option[bool]
-
-    noEl* {.
-      defaultValue: false
-      desc: "Don't use an EL. The node will remain optimistically synced and won't be able to perform validator duties"
-      name: "no-el" .}: bool
-
-    optimistic* {.
-      hidden # deprecated > 22.12
-      desc: "Run the node in optimistic mode, allowing it to optimistically sync without an execution client (flag deprecated, always on)"
-      name: "optimistic".}: Option[bool]
-
-    requireEngineAPI* {.
-      hidden  # Deprecated > 22.9
-      desc: "Require Nimbus to be configured with an Engine API end-point after the Bellatrix fork epoch"
-      name: "require-engine-api-in-bellatrix" .}: Option[bool]
-
-    nonInteractive* {.
-      desc: "Do not display interactive prompts. Quit on missing configuration"
-      name: "non-interactive" .}: bool
-
     netKey* {.
       desc: "Network (Ed25519) private key: the 32-byte seed as 64 hex " &
             "characters. For test setups only. Do not use in production: " &
@@ -175,35 +122,27 @@ type
             "Absolute path, or relative to the working directory"
       name: "netkey-file" .}: Option[string]
 
+    leaderKeys* {.
+      desc: "Leader ZK secret key: 32-byte little-endian BN254 scalar as 64 hex " &
+            "characters (repeatable). For test setups only; prefer --leader-keys-file " &
+            "in production"
+      name: "leader-key" .}: seq[string]
+
+    leaderKeysFile* {.
+      desc: "File that holds one leader ZK secret key per line in the --leader-key " &
+            "format (empty lines and # comments ignored). Absolute path, or relative " &
+            "to the working directory"
+      name: "leader-keys-file" .}: Option[string]
+
     agentString* {.
       defaultValue: "nimbus",
       desc: "Node agent string which is used as identifier in network"
       name: "agent-string" .}: string
 
-    subscribeAllSubnets* {.
-      defaultValue: false,
-      desc: "Subscribe to all subnet topics when gossiping"
-      name: "subscribe-all-subnets" .}: bool
-
-    peerdasSupernode* {.
-      defaultValue: false,
-      desc: "Subscribe to all column subnets, thereby becoming a PeerDAS supernode"
-      name: "peerdas-supernode" .}: bool
-
-    lightSupernode* {.
-      defaultValue: false,
-      desc: "Subscribe to the first half of column subnets"
-      name: "light-supernode" .}: bool
-
     numThreads* {.
       defaultValue: ThreadCount(0),
       desc: "Number of worker threads (\"0\" = use as many threads as there are CPU cores available)"
       name: "num-threads" .}: ThreadCount
-
-    # https://github.com/ethereum/execution-apis/blob/v1.0.0-beta.3/src/engine/authentication.md#key-distribution
-    jwtSecret* {.
-      desc: "A file containing the hex-encoded 256 bit secret key to be used for verifying/generating JWT tokens"
-      name: "jwt-secret" .}: Option[InputFile]
 
     case cmd* {.
       command
@@ -412,6 +351,44 @@ func networkConfig*(config: LBNodeConf, deployment: DeploymentSettings): Network
 template writeValue*(writer: var JsonWriter,
                      value: TypedInputFile|InputFile|InputDir|OutPath|OutDir|OutFile) =
   writer.writeValue(string value)
+
+func leaderKeyFromHex*(hex: string): Result[FieldElement, string] =
+  ## Decode a 32-byte little-endian BN254 scalar from 64 hex characters.
+  const KeySize = 32
+  let raw =
+    try:
+      hexToByteArrayStrict[KeySize](hex.strip())
+    except ValueError as exc:
+      return err("leader key must be 64 hex characters: " & exc.msg)
+  let fe = frFromBytesLE(raw).valueOr:
+    return err("leader key exceeds BN254 scalar modulus")
+  ok(fe)
+
+proc readLeaderKeysFile(path: string): Result[seq[FieldElement], string] =
+  ## Read line-delimited leader keys in the `--leader-key` format.
+  let content = readAllChars(path).valueOr:
+    return err("cannot read leader keys file " & path & ": " & ioErrorMsg(error))
+  var
+    keys: seq[FieldElement]
+    lineIdx = 0
+  for rawLine in content.splitLines():
+    inc lineIdx
+    let line = rawLine.strip()
+    if line.len == 0 or line.startsWith("#"):
+      continue
+    let key = leaderKeyFromHex(line).valueOr:
+      return err("leader keys file " & path & ":" & $lineIdx & ": " & error)
+    keys.add(key)
+  ok(keys)
+
+proc loadLeaderKeys*(config: LBNodeConf): Result[seq[FieldElement], string] =
+  ## Load and validate all configured `--leader-key` and `--leader-keys-file` entries.
+  var keys: seq[FieldElement]
+  for hex in config.leaderKeys:
+    keys.add(? leaderKeyFromHex(hex))
+  if config.leaderKeysFile.isSome:
+    keys.add(? readLeaderKeysFile(config.leaderKeysFile.get))
+  ok(keys)
 
 proc formatIt*(v: Option[IpAddress]): string =
   if v.isSome():
