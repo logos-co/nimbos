@@ -60,7 +60,7 @@ proc collectKadDiscoveredPeers*[T](
     for nodeId in bucket.peers:
       let peerId = nodeId.toPeerId().valueOr:
         continue
-      if not peerPool.hasPeer(peerId) and peerId in addrBook:
+      if not peerPool.hasPeer(peerId) and addrBook[peerId].len > 0:
         discovered.add(peerId)
   discovered
 
@@ -77,7 +77,7 @@ proc enqueueKadDiscoveredPeers*[T](
   var queued = 0
   for peerId in discoveredPeers:
     let addrs = sw.peerStore[AddressBook][peerId]
-    if addrs.len > 0 and await enqueueIfEligible((peerId: peerId, addrs: addrs)):
+    if await enqueueIfEligible((peerId: peerId, addrs: addrs)):
       inc queued
   (discoveredPeers.len, queued)
 

@@ -67,7 +67,7 @@ proc mountKadProtocol*(
 
 func supportsProtocol*(protoBook: ProtoBook, peerId: PeerId, proto: string): bool =
   protoBook.book.withValue(peerId, protos):
-    return protos[].len == 0 or proto in protos[]
-  true
+    return proto in protos[]
+  false
 
 {.pop.}

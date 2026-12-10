@@ -155,14 +155,10 @@ proc openDownloadStream(
     return Opt.none(Connection)
   let
     addrs = syncer.sw.peerStore[AddressBook][peer]
-    connected = syncer.sw.isConnected(peer)
-  if addrs.len == 0 and not connected:
-    debug "Sync download skipped unconnected peer without addresses", peer
-    return Opt.none(Connection)
   debug "Sync download dialing",
     peer,
     protocol = syncer.chainSyncProtocol,
-    peerConnected = connected
+    peerConnected = syncer.sw.isConnected(peer)
   let conn =
     try:
       let dialFut = syncer.sw.dial(
@@ -193,37 +189,43 @@ proc openDownloadStream(
     debug "Sync download exchange failed", peer, exc = exc.msg
     Opt.none(Connection)
 
+type
+  DownloadFrameError {.pure.} = enum
+    Interrupted
+    RemoteFailure
+    DecodeError
+
 proc readDownloadFrame(
     conn: Connection,
     peer: PeerId,
     blocksRead: int,
     timeout: Duration,
-): Future[Result[Opt[Block], void]] {.async: (raises: [CancelledError]).} =
+): Future[Result[Opt[Block], DownloadFrameError]] {.async: (raises: [CancelledError]).} =
   let readFut = readCryptarchiaPrefixedInner(conn)
   if not await readFut.withTimeout(timeout):
     debug "Sync: download stream read timed out", peer, blocksRead, timeout
-    return err()
+    return err(DownloadFrameError.Interrupted)
   let
     inner = (await readFut).valueOr:
       debug "Sync: download stream read failed", peer, blocksRead
-      return err()
+      return err(DownloadFrameError.Interrupted)
     msg =
       try:
         decode(inner, DownloadBlocksResponse, cryptarchiaSyncBincodeConfig)
       except BincodeError as exc:
         debug "Sync: download frame decode failed", peer, exc = exc.msg
-        return err()
+        return err(DownloadFrameError.DecodeError)
   case msg.kind
   of dbrFailure:
     debug "Sync: download stream failed", peer, reason = msg.blocksUnavailableReason
-    err()
+    err(DownloadFrameError.RemoteFailure)
   of dbrNoMoreBlocks:
     debug "Sync: download stream no more blocks", peer, blocksRead
     ok(Opt.none(Block))
   of dbrBlock:
     let blk = decodeSyncBlock(msg.downloadedBlock).valueOr:
       debug "Sync: block decode failed", peer, reason = error
-      return err()
+      return err(DownloadFrameError.DecodeError)
     ok(Opt.some(blk))
 
 type
@@ -242,20 +244,17 @@ type
     conn: Connection
     firstBlockId: BlockId
 
-proc selectDownloadPeers*(syncer: Syncer): seq[PeerId] =
-  if syncer.sw == nil or syncer.sw.rng == nil or syncer.sw.peerStore.isNil or
-      syncer.peerProvider == nil or syncer.discoveredPeerProvider == nil:
-    return @[]
+proc select_peers*(syncer: Syncer): seq[PeerId] =
   let
     protoBook = syncer.sw.peerStore[ProtoBook]
-    addrBook = syncer.sw.peerStore[AddressBook]
     proto = syncer.chainSyncProtocol
     # TODO: Remove protocol filter on connected peers once handshake protocol filtering lands.
     connEligible = syncer.peerProvider().filterIt(
       supportsProtocol(protoBook, it, proto))
     connSet = connEligible.toHashSet
-    discEligible = syncer.discoveredPeerProvider().filterIt(
-      it notin connSet and it in addrBook and supportsProtocol(protoBook, it, proto))
+    # Skip ProtoBook filtering for discovered peers: they haven't run Identify
+    # yet, and any existing entry from a prior connection may be stale.
+    discEligible = syncer.discoveredPeerProvider().filterIt(it notin connSet)
   var peers = syncer.sw.rng.pick(connEligible, MaxConnectedPeersPerDownload).valueOr(@[])
   peers.add(syncer.sw.rng.pick(discEligible, MaxDiscoveredPeersPerDownload).valueOr(@[]))
   peers
@@ -333,13 +332,26 @@ proc logIngestedBlock(peer: PeerId, blk: Block, id: BlockId) =
     polLeaderKey = sbyteutils.toHex(leaderKeyBytes),
     blockSignature = sbyteutils.toHex(blk.signature.data)
 
+type
+  IngestKind {.pure.} = enum
+    Stop
+    InFlight
+    Applied
+
+  IngestResult = object
+    case kind: IngestKind
+    of IngestKind.Applied:
+      height: uint64
+    of IngestKind.Stop, IngestKind.InFlight:
+      discard
+
 proc ingestDownloadedBlock(
     syncer: Syncer,
     peer: PeerId,
     blk: Block,
     id: BlockId,
     cursorHeight: uint64,
-): Future[Result[Opt[uint64], void]] {.async: (raises: [CancelledError]).} =
+): Future[IngestResult] {.async: (raises: [CancelledError]).} =
   (await syncer.processor.addBlock(blk, id)).isOkOr:
     # Sync streams blocks in parent order, so even a recoverable error
     # means this peer's stream is unusable (unless already applied or in flight).
@@ -348,27 +360,30 @@ proc ingestDownloadedBlock(
       debug "Sync: block already applied", peer, blockId = sbyteutils.toHex(id)
       let h = syncer.consensus.blockHeight(id).valueOr(0)
       if h > cursorHeight:
-        return ok(Opt.some(h))
-      return err()
+        return IngestResult(kind: IngestKind.Applied, height: h)
+      return IngestResult(kind: IngestKind.Stop)
     of BlockApplyErrorKind.InFlight:
       debug "Sync: block already in flight", peer, blockId = sbyteutils.toHex(id)
-      return ok(Opt.none(uint64))
+      return IngestResult(kind: IngestKind.InFlight)
     elif error.kind.isRecoverable:
       debug "Sync: block deferred, cancelling download",
         peer, blockId = sbyteutils.toHex(id), err = error.kind
-      return err()
+      return IngestResult(kind: IngestKind.Stop)
     else:
       warn "Sync: invalid block from peer, cancelling download",
         peer, blockId = sbyteutils.toHex(id), err = $error
-      return err()
+      return IngestResult(kind: IngestKind.Stop)
   logIngestedBlock(peer, blk, id)
-  ok(Opt.some(max(cursorHeight, syncer.consensus.blockHeight(id).valueOr(0))))
+  IngestResult(
+    kind: IngestKind.Applied,
+    height: max(cursorHeight, syncer.consensus.blockHeight(id).valueOr(0)),
+  )
 
 # Spec: [Cryptarchia Bootstrapping & Synchronization § Selecting Peers for Downloading]
 # https://github.com/logos-co/logos-lips/blob/663ae35d59d834784dd086cc5f14ec35e8dbecf5/docs/blockchain/raw/cryptarchia-v1-bootstr-sync.md#L343-L362
 # Send the request to all selected peers concurrently and use the response of
 # the first peer whose first item validates, dropping all other responses.
-proc openWinningStream(
+proc send_request_to_peers(
     syncer: Syncer,
     peers: seq[PeerId],
     framedReq: seq[byte],
@@ -390,7 +405,8 @@ proc openWinningStream(
     var accepted = false
     try:
       let id = blockId(cand.firstBlock.header)
-      if (await ingestDownloadedBlock(syncer, cand.peer, cand.firstBlock, id, cursorHeight)).isErr:
+      if (await ingestDownloadedBlock(syncer, cand.peer, cand.firstBlock, id, cursorHeight)).kind ==
+          IngestKind.Stop:
         continue
       accepted = true
       return Opt.some(OpenedDownloadStream(peer: cand.peer, conn: cand.conn, firstBlockId: id))
@@ -409,7 +425,11 @@ proc consumeDownloadBatch(
   let peer = win.peer
   var
     id = win.firstBlockId
-    nextHeight = syncer.consensus.blockHeight(id)
+    ingest =
+      block:
+        let h = syncer.consensus.blockHeight(id)
+        if h.isSome: IngestResult(kind: IngestKind.Applied, height: h.get())
+        else: IngestResult(kind: IngestKind.InFlight)
     progressed = false
     blocksRead = 1
     cursorHeight = startHeight
@@ -419,19 +439,24 @@ proc consumeDownloadBatch(
     await noCancel win.conn.reset()
 
   while true:
-    nextHeight.withValue(h):
+    case ingest.kind
+    of IngestKind.Stop:
+      return err()
+    of IngestKind.InFlight:
+      discard
+    of IngestKind.Applied:
       progressed = true
       lastId = id
-      cursorHeight = max(cursorHeight, h)
+      cursorHeight = max(cursorHeight, ingest.height)
       if id == targetBlock:
         debug "Sync: target reached", peer, targetBlock = sbyteutils.toHex(targetBlock)
         return ok((id, cursorHeight))
     let
       blkOpt = (await readDownloadFrame(win.conn, peer, blocksRead, streamTimeout)).valueOr:
-        if not progressed:
+        if error == DownloadFrameError.DecodeError or not progressed:
           return err()
         debug "Sync: stream interrupted after partial progress, continuing",
-          peer, blocksApplied = blocksRead
+          peer, blocksApplied = blocksRead, reason = error
         return ok((lastId, cursorHeight))
       blk = blkOpt.valueOr:
         if not progressed:
@@ -448,10 +473,9 @@ proc consumeDownloadBatch(
     id = blockId(blk.header)
     prevId = id
     inc blocksRead
-    nextHeight = (await ingestDownloadedBlock(syncer, peer, blk, id, cursorHeight)).valueOr:
-      return err()
+    ingest = await ingestDownloadedBlock(syncer, peer, blk, id, cursorHeight)
 
-proc downloadBlocks*(
+proc download_blocks*(
     syncer: Syncer,
     targetBlock: BlockId,
     streamTimeout: Duration = DownloadStreamTimeout,
@@ -467,10 +491,10 @@ proc downloadBlocks*(
       return true
 
     let
-      peers = selectDownloadPeers(syncer)
+      peers = select_peers(syncer)
       framedReq = buildFramedDownloadReq(syncer.consensus, targetBlock, latestDownloadedId).valueOr:
         return false
-      win = (await openWinningStream(syncer, peers, framedReq, cursorHeight, streamTimeout)).valueOr:
+      win = (await send_request_to_peers(syncer, peers, framedReq, cursorHeight, streamTimeout)).valueOr:
         debug "Sync: download request failed", targetBlock = sbyteutils.toHex(targetBlock)
         return syncer.consensus.hasBlock(targetBlock)
       (lastId, nextHeight) =
@@ -559,7 +583,7 @@ proc initialBlockDownload*(
       return
 
     for tip in unsyncedTips:
-      if await downloadBlocks(syncer, tip, streamTimeout):
+      if await download_blocks(syncer, tip, streamTimeout):
         info "IBD synced target tip", targetBlock = sbyteutils.toHex(tip)
       else:
         debug "IBD: target tip sync incomplete", targetBlock = sbyteutils.toHex(tip)

@@ -73,7 +73,7 @@ proc fetchParent*(syncer: Syncer, parentId: BlockId) {.async: (raises: [Cancelle
   if syncer.sw != nil:
     debug "Orphan DBR: requesting missing ancestor",
       parentId = toHex(parentId)
-    discard await syncer.downloadBlocks(targetBlock = parentId)
+    discard await syncer.download_blocks(targetBlock = parentId)
 
   if pool.isMissingParent(parentId):
     debug "Orphan DBR: ancestor still missing", parentId = toHex(parentId)

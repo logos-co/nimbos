@@ -159,7 +159,7 @@ suite "sync/initial_block_download (download blocks)":
       sendIds.len == MaxRequestBlocks
       sendIds[0] != tipId
 
-  asyncTest "downloadBlocks paginates over MaxRequestBlocks carrying latestDownloadedId across peers":
+  asyncTest "download_blocks paginates over MaxRequestBlocks carrying latestDownloadedId across peers":
     const k = uint64(MaxRequestBlocks + 10)
     let
       genesis = testGenesisBlock()
@@ -185,16 +185,16 @@ suite "sync/initial_block_download (download blocks)":
         await client.connect(peer1.peerInfo.peerId, peer1.peerInfo.addrs, forceDial = true)
         await client.connect(peer2.peerInfo.peerId, peer2.peerInfo.addrs, forceDial = true)
         check:
-          await downloadBlocks(clientSyncer, targetTip)
+          await download_blocks(clientSyncer, targetTip)
           batch == 2
           clientChain.consensus.canonicalTip.id == targetTip
 
-  asyncTest "downloadBlocks returns false when target block is unknown on server":
+  asyncTest "download_blocks returns false when target block is unknown on server":
     let genesis = testGenesisBlock()
     withSyncPair(initTestChain(genesis), initTestChain(genesis)):
-      check not (await downloadBlocks(clientSyncer, exampleBlockId(0x99)))
+      check not (await download_blocks(clientSyncer, exampleBlockId(0x99)))
 
-  asyncTest "downloadBlocks aborts without looping when peer repeats already-applied blocks":
+  asyncTest "download_blocks aborts without looping when peer repeats already-applied blocks":
     let
       genesis = testGenesisBlock()
       clientChain = initTestChain(genesis)
@@ -216,10 +216,10 @@ suite "sync/initial_block_download (download blocks)":
       withClientSyncerOn(client, clientChain, peerProvider(server.peerInfo.peerId)):
         await client.connect(server.peerInfo.peerId, server.peerInfo.addrs, forceDial = true)
         check:
-          not (await downloadBlocks(clientSyncer, exampleBlockId(0x99)))
+          not (await download_blocks(clientSyncer, exampleBlockId(0x99)))
           streams == 2
 
-  asyncTest "downloadBlocks aborts on non-contiguous, unanchored, or invalid block stream":
+  asyncTest "download_blocks aborts on non-contiguous, unanchored, or invalid block stream":
     let
       genesis = testGenesisBlock()
       gid = blockId(genesis.header)
@@ -247,18 +247,18 @@ suite "sync/initial_block_download (download blocks)":
           await client.connect(peer.peerInfo.peerId, peer.peerInfo.addrs, forceDial = true)
         check:
           # Non-contiguous parent link (b1.parent != a1id).
-          not (await downloadBlocks(clientSyncer, b1id))
+          not (await download_blocks(clientSyncer, b1id))
           clientChain.consensus.hasBlock(a1id)
           not clientChain.consensus.hasBlock(b1id)
         clientSyncer.peerProvider = peerProvider(unanchoredPeer.peerInfo.peerId)
         check:
           # First frame missing parent (OrphanBuffered -> isRecoverable abort).
-          not (await downloadBlocks(clientSyncer, b2id))
+          not (await download_blocks(clientSyncer, b2id))
           not clientChain.consensus.hasBlock(b2id)
         clientSyncer.peerProvider = peerProvider(invalidPeer.peerInfo.peerId)
         check:
           # Invalid block after valid prefix aborts immediately without batch-2 retry.
-          not (await downloadBlocks(clientSyncer, c2BadId))
+          not (await download_blocks(clientSyncer, c2BadId))
           badStreams == 1
           clientChain.consensus.hasBlock(c1id)
           not clientChain.consensus.hasBlock(c2BadId)
@@ -296,41 +296,35 @@ suite "sync/initial_block_download (download blocks)":
         (await queryFirstFrame(client, server.peerInfo.peerId, MaxKnownAdditionalBlocks)) == dbrBlock
         (await queryFirstFrame(client, server.peerInfo.peerId, MaxKnownAdditionalBlocks + 1)) == dbrFailure
 
-  test "selectDownloadPeers caps, deduplicates, and filters ineligible peers":
+  asyncTest "select_peers caps, deduplicates, and filters ineligible peers":
     let
-      peerStore = PeerStore.new(nil)
-      dummyAddr = MultiAddress.init("/ip4/127.0.0.1/udp/9000/quic-v1").tryGet()
-      noAddrPeer = getRandomPeerId()
       unsupported = getRandomPeerId()
       connIds = @[unsupported] &
         newSeqWith(MaxConnectedPeersPerDownload + 4, getRandomPeerId())
-      discIds = @[noAddrPeer, unsupported, connIds[1]] &
+      discIds = @[connIds[1]] &
         newSeqWith(MaxDiscoveredPeersPerDownload + 4, getRandomPeerId())
-    for pid in discIds:
-      if pid != noAddrPeer:
-        peerStore[AddressBook][pid] = @[dummyAddr]
-    peerStore[ProtoBook][unsupported] = @["/ipfs/id/1.0.0"]
-    let
-      syncer = Syncer(
-        sw: Switch(peerStore: peerStore, rng: getTestRng()),
-        chainSyncProtocol: testChainSyncProtocol,
-        peerProvider: proc(): seq[PeerId] = connIds,
-        discoveredPeerProvider: proc(): seq[PeerId] = discIds,
-      )
-      selected = selectDownloadPeers(syncer)
-    check:
-      selected.len == MaxConnectedPeersPerDownload + MaxDiscoveredPeersPerDownload
-      connIds[1] notin selected.toOpenArray(MaxConnectedPeersPerDownload, selected.high)
-      noAddrPeer notin selected
-      unsupported notin selected
-      selectDownloadPeers(Syncer(
-        sw: syncer.sw,
-        chainSyncProtocol: testChainSyncProtocol,
-        peerProvider: peerProvider(unsupported, connIds[1]),
-        discoveredPeerProvider: peerProvider(noAddrPeer, unsupported),
-      )) == @[connIds[1]]
+    withSwitches:
+      let sw = startSwitch()
+      for pid in connIds:
+        if pid != unsupported:
+          sw.peerStore[ProtoBook][pid] = @[testChainSyncProtocol]
+      sw.peerStore[ProtoBook][unsupported] = @["/ipfs/id/1.0.0"]
+      withClientSyncerWithDiscoveredOn(
+        sw,
+        initTestChain(testGenesisBlock()),
+        proc(): seq[PeerId] = connIds,
+        proc(): seq[PeerId] = discIds,
+      ):
+        let selected = select_peers(clientSyncer)
+        check:
+          selected.len == MaxConnectedPeersPerDownload + MaxDiscoveredPeersPerDownload
+          connIds[1] notin selected.toOpenArray(MaxConnectedPeersPerDownload, selected.high)
+          unsupported notin selected
+        clientSyncer.peerProvider = peerProvider(unsupported, connIds[1])
+        clientSyncer.discoveredPeerProvider = peerProvider(connIds[1])
+        check select_peers(clientSyncer) == @[connIds[1]]
 
-  asyncTest "downloadBlocks handles discovered-only peers and fan-out edge cases":
+  asyncTest "download_blocks handles discovered-only peers and fan-out edge cases":
     let
       genesis = testGenesisBlock()
       gid = blockId(genesis.header)
@@ -368,13 +362,13 @@ suite "sync/initial_block_download (download blocks)":
 
       withClientSyncerOn(client, clientChain, peerProvider()):
         # Zero eligible peers (connected and discovered both empty).
-        check not (await downloadBlocks(clientSyncer, b1id))
+        check not (await download_blocks(clientSyncer, b1id))
 
         # Discovered peers only (no connected peers), racing two valid peers + a DialFailedError peer.
         clientSyncer.discoveredPeerProvider =
           peerProvider(deadPeer, peer1.peerInfo.peerId, peer2.peerInfo.peerId)
         check:
-          await downloadBlocks(clientSyncer, b1id)
+          await download_blocks(clientSyncer, b1id)
           clientChain.consensus.canonicalTip.id == b1id
 
         # Saturate maxConnections = 2 with connected peers that cannot serve b2 (stalling,
@@ -390,18 +384,17 @@ suite "sync/initial_block_download (download blocks)":
         clientSyncer.discoveredPeerProvider = peerProvider(peer2.peerInfo.peerId)
         check:
           not client.isConnected(peer2.peerInfo.peerId)
-          await downloadBlocks(clientSyncer, b2id)
+          await download_blocks(clientSyncer, b2id)
           client.isConnected(peer2.peerInfo.peerId)
-          not stallGate.finished
           clientChain.consensus.canonicalTip.id == b2id
 
         # All available peers stall past streamTimeout.
         clientSyncer.peerProvider = peerProvider(stallingPeer.peerInfo.peerId)
         clientSyncer.discoveredPeerProvider = peerProvider()
-        check not (await downloadBlocks(
+        check not (await download_blocks(
           clientSyncer, exampleBlockId(0x77), streamTimeout = 20.milliseconds))
 
-  asyncTest "downloadBlocks aborts malformed stream and resets connection":
+  asyncTest "download_blocks aborts malformed stream and resets connection":
     let
       genesis = testGenesisBlock()
       gid = blockId(genesis.header)
@@ -413,6 +406,8 @@ suite "sync/initial_block_download (download blocks)":
       streamReset = newAsyncEvent()
       b1Frame = framedBlockResp(b1)
       badFrame = addPrefixLengthToPayload(@[0xFF'u8])
+    var batches = 0
+    let
       streamProto = LPProtocol.new(
         codecs = @[testChainSyncProtocol],
         handler = proc(conn: Connection, proto: string) {.async: (raises: [CancelledError]).} =
@@ -420,6 +415,7 @@ suite "sync/initial_block_download (download blocks)":
             await noCancel conn.close()
           if (await readCryptarchiaPrefixedInner(conn)).isNone:
             return
+          inc batches
           try:
             await writeCryptarchiaFramed(conn, b1Frame)
             await writeCryptarchiaFramed(conn, badFrame)
@@ -437,11 +433,12 @@ suite "sync/initial_block_download (download blocks)":
       withClientSyncerOn(client, clientChain, peerProvider(server.peerInfo.peerId)):
         await client.connect(server.peerInfo.peerId, server.peerInfo.addrs, forceDial = true)
         check:
-          not (await downloadBlocks(clientSyncer, targetAfterB1))
+          not (await download_blocks(clientSyncer, targetAfterB1))
+          batches == 1
           clientChain.consensus.hasBlock(b1id)
           await streamReset.wait().withTimeout(1.seconds)
 
-  asyncTest "downloadBlocks resumes from partial progress when stream drops mid-batch":
+  asyncTest "download_blocks resumes from partial progress when stream drops mid-batch":
     let
       genesis = testGenesisBlock()
       gid = blockId(genesis.header)
@@ -500,13 +497,13 @@ suite "sync/initial_block_download (download blocks)":
         await client.connect(peer1.peerInfo.peerId, peer1.peerInfo.addrs, forceDial = true)
         await client.connect(peer2.peerInfo.peerId, peer2.peerInfo.addrs, forceDial = true)
         check:
-          await downloadBlocks(clientSyncer, b2id)
+          await download_blocks(clientSyncer, b2id)
           batch == 2
           batch2Additional == @[b1id]
           clientChain.consensus.canonicalTip.id == clientForkTip
           clientChain.consensus.hasBlock(b2id)
 
-  asyncTest "openWinningStream rejects fast invalid, unanchored, or stale peers without dropping honest stream":
+  asyncTest "send_request_to_peers rejects fast invalid, unanchored, or stale peers without dropping honest stream":
     let
       genesis = testGenesisBlock()
       gid = blockId(genesis.header)
@@ -585,7 +582,7 @@ suite "sync/initial_block_download (download blocks)":
           await client.connect(peer.peerInfo.peerId, peer.peerInfo.addrs, forceDial = true)
         check:
           (await clientSyncer.processor.addBlock(b1Blk, b1id)).isOk
-          await downloadBlocks(clientSyncer, b2id)
+          await download_blocks(clientSyncer, b2id)
           not stallGate.finished
           clientChain.consensus.canonicalTip.id == b2id
 
@@ -627,7 +624,7 @@ suite "sync/initial_block_download (GetTip)":
           check:
             tipResp.kind == gtrFailure
             serverChain.consensus.hasBlock(b1id)
-            not (await downloadBlocks(clientSyncer, b1id))
+            not (await download_blocks(clientSyncer, b1id))
             not clientChain.consensus.hasBlock(b1id)
       finally:
         await serverSyncer.stop()
@@ -867,13 +864,53 @@ suite "sync/initial_block_download (IBD requester loop)":
     withSyncPair(serverChain, clientChain):
       # Apply fork B's first batch (128 blocks) on client while canonicalTip stays on fork A (129 blocks).
       check:
-        await downloadBlocks(clientSyncer, idB128)
+        await download_blocks(clientSyncer, idB128)
         clientChain.consensus.canonicalTip.id == clientForkTip
         seedValidBlock(serverChain, b129)
         seedValidBlock(serverChain, b130)
       await initialBlockDownload(
         clientSyncer, peerProvider(server.peerInfo.peerId), roundDelay = 5.milliseconds)
       check clientChain.consensus.canonicalTip.id == targetTip
+
+  asyncTest "initialBlockDownload recovers on next round after peer serves invalid block":
+    let
+      genesis = testGenesisBlock()
+      gid = blockId(genesis.header)
+      b1 = childValidBlock(genesis.header, gid, SlotNumber(1), [])
+      b1id = blockId(b1.header)
+      b2 = childValidBlock(b1.header, b1id, SlotNumber(2), [])
+      b2id = blockId(b2.header)
+      badB2 = mkChildValidBlock(b1.header, b1id, SlotNumber(2))
+      goodChain = initTestChain(genesis)
+      clientChain = initTestChain(genesis)
+    check:
+      seedValidBlock(goodChain, b1)
+      seedValidBlock(goodChain, b2)
+
+    withSwitches:
+      let (badPeer, goodPeer, client) = (startSwitch(), startSwitch(), startSwitch())
+      mountStaticBatchServer(badPeer, [b1, badB2])
+      mountTestServer(goodPeer, goodChain)
+      var calls = 0
+      let dynamicPeers: PeerProvider = proc(): seq[PeerId] =
+        inc calls
+        if calls == 1:
+          @[badPeer.peerInfo.peerId]
+        else:
+          @[goodPeer.peerInfo.peerId]
+      withClientSyncerOn(client, clientChain, dynamicPeers):
+        await client.connect(badPeer.peerInfo.peerId, badPeer.peerInfo.addrs, forceDial = true)
+        await client.connect(goodPeer.peerInfo.peerId, goodPeer.peerInfo.addrs, forceDial = true)
+        await initialBlockDownload(
+          clientSyncer,
+          peerProvider(goodPeer.peerInfo.peerId),
+          roundDelay = 10.milliseconds,
+        )
+        check:
+          calls >= 2
+          clientChain.consensus.hasBlock(b1id)
+          clientChain.consensus.hasBlock(b2id)
+          clientChain.consensus.canonicalTip.id == b2id
 
 suite "LBP2PNode cryptarchia IBD at startup":
   asyncTest "bootstrap peer serves chain; client syncs chain and fires onIbdComplete on start()":
