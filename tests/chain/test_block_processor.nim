@@ -28,7 +28,8 @@ template addProposalBlock(
 ): BlockApplyFuture =
   bp.addProposalBlock(
     admitProposal(proposal, bp.mempool).expect("proposal admits"),
-    blockId(proposal.header))
+    blockId(proposal.header),
+    Opt.none(LedgerState))
 
 proc initZeroFeeTestChain(genesis: ValidBlock): Chain =
   ## Test chain whose genesis state charges no fees, so a block can carry txs.
@@ -345,7 +346,7 @@ suite "chain/block_processor":
       let admittedBlk = admitProposal(p, bp.mempool).expect("proposal admits")
       bp.mempool.remove(tx.hash, moveToGrace = false)
       check:
-        (await bp.addProposalBlock(admittedBlk, id)).isOk
+        (await bp.addProposalBlock(admittedBlk, id, Opt.none(LedgerState))).isOk
         bp.consensus.canonicalTip.id == id
 
   asyncTest "processProposal rejects a body over MaxBlockSize":
@@ -584,5 +585,61 @@ suite "chain/block_processor":
         bp.processProposal(p2, peer) == ValidationResult.Ignore
         bp.processProposal(p4, peer) == ValidationResult.Ignore
         bp.orphanPool.isRejected(blockId(p4.header))
+
+  asyncTest "processProposal rejects zero-stake proposal and avoids duplicate PoL check on valid proposal":
+    var polCalls = 0
+    let
+      countingPol: LeaderProofVerifier = proc(
+          proof: ProofOfLeadership, public: LeaderPublic): Result[bool, PolLoadError] {.
+          gcsafe, raises: [].} =
+        {.cast(gcsafe).}:
+          inc polCalls
+        ok(proof.leaderVoucher[0] == 1'u8)
+      polChain = initTestChain(genesisBlk, verifier = countingPol)
+    withProcessor(polChain):
+      let
+        badP = childProposal(genesisBlk.header, gid, SlotNumber(1), [])
+        badId = blockId(badP.header)
+      check:
+        bp.processProposal(badP, getRandomPeerId()) == ValidationResult.Reject
+        polCalls == 1
+        bp.queueLen == 0
+        bp.orphanPool.isRejected(badId)
+
+      var goodP = childProposal(
+        genesisBlk.header, gid, SlotNumber(2), [], keyPair = testTxKeyPair)
+      goodP.header.proofOfLeadership.leaderVoucher[0] = 1'u8
+      goodP.signature = signHeader(testTxKeyPair.seckey, goodP.header)
+      let goodId = blockId(goodP.header)
+      check:
+        bp.processProposal(goodP, getRandomPeerId()) == ValidationResult.Accept
+        waitUntil(bp.consensus.canonicalTip.id == goodId)
+        polCalls == 2 # once for badP, once for goodP (not re-checked in BlockProcessor)
+
+  asyncTest "processProposal ignores and addBlock returns QueueFull when blockQueue is full":
+    let bp = BlockProcessor.new(chain, maxQueueSize = 2)
+    bp.start()
+    try:
+      let
+        p1 = childProposal(genesisBlk.header, gid, SlotNumber(1), [])
+        p2 = childProposal(genesisBlk.header, gid, SlotNumber(2), [])
+        p3 = childProposal(genesisBlk.header, gid, SlotNumber(3), [])
+        b3 = childBlock(genesisBlk.header, gid, SlotNumber(3), [])
+        peer = getRandomPeerId()
+      check:
+        bp.processProposal(p1, peer) == ValidationResult.Accept
+        bp.processProposal(p2, peer) == ValidationResult.Accept
+        bp.queueLen == 2
+        bp.isQueueFull
+        bp.processProposal(p3, peer) == ValidationResult.Ignore
+        bp.queueLen == 2
+
+      let fullFut = bp.addBlock(b3)
+      check:
+        fullFut.completed
+        fullFut.value.isErr
+        fullFut.value.error.kind == BlockApplyErrorKind.QueueFull
+    finally:
+      await bp.stop()
 
 {.pop.}

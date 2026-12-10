@@ -49,6 +49,7 @@ type
     OrphanBuffered
     OrphanAlreadyBuffered
     UncleRejected
+    QueueFull
 
   BlockApplyError* = object
     case kind*: BlockApplyErrorKind
@@ -73,7 +74,7 @@ func isRecoverable*(kind: BlockApplyErrorKind): bool =
   case kind
   of BlockApplyErrorKind.AlreadyApplied, BlockApplyErrorKind.InFlight,
       BlockApplyErrorKind.FutureSlot, BlockApplyErrorKind.OrphanBuffered,
-      BlockApplyErrorKind.OrphanAlreadyBuffered:
+      BlockApplyErrorKind.OrphanAlreadyBuffered, BlockApplyErrorKind.QueueFull:
     true
   of BlockApplyErrorKind.InvalidStructure, BlockApplyErrorKind.UnviableFork,
       BlockApplyErrorKind.AlreadyRejected, BlockApplyErrorKind.InvalidAncestor,
@@ -296,7 +297,7 @@ proc checkViability(
     return err(BlockApplyError(kind: FutureSlot))
   ok(id)
 
-func shouldRemember(err: LedgerError): bool =
+func shouldRemember*(err: LedgerError): bool =
   ## `BlockId` commits to `tx.ops` via `bodyRoot`, not `tx.opProofs`.
   ## A peer can tamper with `opProofs` on a valid block to trigger proof or
   ## fee-overflow errors (`mandatory_fees` sizes `opProofs` before `tryApplyTx`
@@ -410,6 +411,7 @@ proc applyAdmittedBlock(
     admittedBlk: AdmittedBlock,
     id: BlockId,
     curSlot: SlotNumber,
+    preValidatedHeaderState: Opt[LedgerState],
 ): Result[void, BlockApplyError] =
   # PoL, then uncles, then transactions, as in steps 2, 3 and 6 of Block
   # Proposal Validation. A synced block has no order rule, so it uses the same
@@ -417,9 +419,10 @@ proc applyAdmittedBlock(
   # without stake fails at one proof check, before the up to `MaxUncles` uncle
   # signature and proof checks. A bad uncle fails before the transaction
   # checks, whose cost grows with the block.
-  let headerState = validatePol(admittedBlk, chain.ledger).valueOr:
-    chain.orphanPool.rejectOrPrune(id, shouldRemember(error.ledgerError))
-    return err(toBlockApplyError(error))
+  let headerState = preValidatedHeaderState.valueOr:
+    validatePol(admittedBlk, chain.ledger).valueOr:
+      chain.orphanPool.rejectOrPrune(id, shouldRemember(error.ledgerError))
+      return err(toBlockApplyError(error))
   validateUncles(admittedBlk, chain.consensus, chain.ledger).isOkOr:
     chain.orphanPool.reject(id)
     return err(BlockApplyError(kind: UncleRejected, uncleError: error))
@@ -439,6 +442,7 @@ proc admitOrBuffer(
     admittedBlk: AdmittedBlock,
     id: BlockId,
     curSlot: SlotNumber,
+    preValidatedHeaderState: Opt[LedgerState],
 ): Result[void, BlockApplyError] =
   case status
   of TopologyStatus.Orphan:
@@ -446,7 +450,7 @@ proc admitOrBuffer(
       return err(BlockApplyError(kind: OrphanAlreadyBuffered))
     err(BlockApplyError(kind: OrphanBuffered))
   of TopologyStatus.ParentPresent:
-    chain.applyAdmittedBlock(admittedBlk, id, curSlot)
+    chain.applyAdmittedBlock(admittedBlk, id, curSlot, preValidatedHeaderState)
 
 func checkTopology*(
     header: Header,
@@ -481,7 +485,7 @@ proc tryApplyPromotedOrphan*(
     chain.orphanPool.reject(id)
     return err(BlockApplyError(kind: UnviableFork))
 
-  chain.applyAdmittedBlock(admittedBlk, id, curSlot)
+  chain.applyAdmittedBlock(admittedBlk, id, curSlot, Opt.none(LedgerState))
 
 proc tryApplyBlock*(
     chain: var Chain,
@@ -497,11 +501,12 @@ proc tryApplyBlock*(
     admittedBlk = admitBlock(blk).valueOr:
       return err(toBlockApplyError(error))
 
-  chain.admitOrBuffer(status, admittedBlk, id, curSlot)
+  chain.admitOrBuffer(status, admittedBlk, id, curSlot, Opt.none(LedgerState))
 
 proc tryApplyProposalBlock*(
     chain: var Chain,
     admittedBlk: AdmittedBlock,
+    preValidatedHeaderState: Opt[LedgerState],
 ): Result[void, BlockApplyError] =
   ## Applies a proposal that the gossip gate admitted, or buffers it as an
   ## orphan. Only the rules that need chain state run here.
@@ -515,6 +520,6 @@ proc tryApplyProposalBlock*(
       chain.orphanPool.reject(id)
       return err(error)
 
-  chain.admitOrBuffer(status, admittedBlk, id, curSlot)
+  chain.admitOrBuffer(status, admittedBlk, id, curSlot, preValidatedHeaderState)
 
 {.pop.}

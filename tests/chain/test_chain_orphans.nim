@@ -544,7 +544,7 @@ suite "chain/orphan_resolution":
       proposal = childProposal(b1.header, id1, SlotNumber(2), [vtx])
       id2 = blockId(proposal.header)
       admittedBlk = admitProposal(proposal, chain.mempool).expect("proposal admits")
-      applyPropRes = chain.tryApplyProposalBlock(admittedBlk)
+      applyPropRes = chain.tryApplyProposalBlock(admittedBlk, Opt.none(LedgerState))
     check:
       applyPropRes.isErr
       applyPropRes.error.kind == BlockApplyErrorKind.OrphanBuffered
