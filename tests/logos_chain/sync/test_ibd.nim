@@ -299,14 +299,15 @@ suite "sync/initial_block_download (download blocks)":
   asyncTest "select_peers caps, deduplicates, and filters ineligible peers":
     let
       unsupported = getRandomPeerId()
-      connIds = @[unsupported] &
+      noProto = getRandomPeerId()
+      connIds = @[unsupported, noProto] &
         newSeqWith(MaxConnectedPeersPerDownload + 4, getRandomPeerId())
-      discIds = @[connIds[1]] &
+      discIds = @[connIds[2]] &
         newSeqWith(MaxDiscoveredPeersPerDownload + 4, getRandomPeerId())
     withSwitches:
       let sw = startSwitch()
       for pid in connIds:
-        if pid != unsupported:
+        if pid notin [unsupported, noProto]:
           sw.peerStore[ProtoBook][pid] = @[testChainSyncProtocol]
       sw.peerStore[ProtoBook][unsupported] = @["/ipfs/id/1.0.0"]
       withClientSyncerWithDiscoveredOn(
@@ -318,11 +319,12 @@ suite "sync/initial_block_download (download blocks)":
         let selected = select_peers(clientSyncer)
         check:
           selected.len == MaxConnectedPeersPerDownload + MaxDiscoveredPeersPerDownload
-          connIds[1] notin selected.toOpenArray(MaxConnectedPeersPerDownload, selected.high)
+          connIds[2] notin selected.toOpenArray(MaxConnectedPeersPerDownload, selected.high)
           unsupported notin selected
-        clientSyncer.peerProvider = peerProvider(unsupported, connIds[1])
-        clientSyncer.discoveredPeerProvider = peerProvider(connIds[1])
-        check select_peers(clientSyncer) == @[connIds[1]]
+          noProto notin selected
+        clientSyncer.peerProvider = peerProvider(unsupported, noProto, connIds[2])
+        clientSyncer.discoveredPeerProvider = peerProvider(connIds[2])
+        check select_peers(clientSyncer) == @[connIds[2]]
 
   asyncTest "download_blocks handles discovered-only peers and fan-out edge cases":
     let
@@ -349,7 +351,7 @@ suite "sync/initial_block_download (download blocks)":
       let
         (stallingPeer, emptyPeer, peer1, peer2) =
           (startSwitch(), startSwitch(), startSwitch(), startSwitch())
-        client = await startQuicTestSwitch(maxConnections = 2)
+        client = await startQuicTestSwitch(maxConnections = 4)
       defer:
         await client.stop()
       mountStalledServer(stallingPeer, stallGate)
@@ -371,8 +373,8 @@ suite "sync/initial_block_download (download blocks)":
           await download_blocks(clientSyncer, b1id)
           clientChain.consensus.canonicalTip.id == b1id
 
-        # Saturate maxConnections = 2 with connected peers that cannot serve b2 (stalling,
-        # frame-0 dbrNoMoreBlocks, and dbrFailure), forcing forceDial to unconnected peer2.
+        # Connected peers cannot serve b2 (stalling, frame-0 dbrNoMoreBlocks,
+        # and dbrFailure), so download_blocks falls back to unconnected peer2.
         await client.disconnect(peer2.peerInfo.peerId)
         for peer in [stallingPeer, emptyPeer, peer1]:
           await client.connect(peer.peerInfo.peerId, peer.peerInfo.addrs, forceDial = true)

@@ -153,18 +153,19 @@ proc openDownloadStream(
   if timeout <= ZeroDuration:
     debug "Sync download timed out", peer, timeout
     return Opt.none(Connection)
-  let
-    addrs = syncer.sw.peerStore[AddressBook][peer]
+  let addrs = syncer.sw.peerStore[AddressBook][peer]
   debug "Sync download dialing",
     peer,
     protocol = syncer.chainSyncProtocol,
     peerConnected = syncer.sw.isConnected(peer)
   let conn =
     try:
-      let dialFut = syncer.sw.dial(
-        peer, addrs, @[syncer.chainSyncProtocol], forceDial = true)
+      # Omit forceDial so ConnManager enforces maxPeers and dial backoff;
+      # discovered peers won't be dialed if the pool is already full at maxPeers.
+      let dialFut = syncer.sw.dial(peer, addrs, @[syncer.chainSyncProtocol])
       if not await dialFut.withTimeout(timeout):
         debug "Sync download dial timed out", peer, timeout
+        await cancelAndWait(dialFut)
         return Opt.none(Connection)
       await dialFut
     except DialFailedError as exc:
