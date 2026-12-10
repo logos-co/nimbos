@@ -140,6 +140,7 @@ proc init*(
       processor,
       netConfig.era.chainSyncProtocol,
       peerProvider = proc(): seq[PeerId] = network.connectedPeerIds(),
+      discoveredPeerProvider = proc(): seq[PeerId] = network.discoveredPeerIds(),
     )
 
   info "Syncer configured at node startup",
