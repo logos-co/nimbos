@@ -169,7 +169,7 @@ when defined(windows):
     let serviceName = newWideCString(argServiceName)
 
     var dispatchTable = [
-      SERVICE_TABLE_ENTRYW(lpServiceName: cast[LPWSTR](serviceName),
+      SERVICE_TABLE_ENTRYW(lpServiceName: cast[LPWSTR](addr serviceName[0]),
                            lpServiceProc: serviceMainFunction),
       SERVICE_TABLE_ENTRYW(lpServiceName: nil,
                            lpServiceProc: nil)
