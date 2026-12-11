@@ -62,7 +62,7 @@ proc requestTip(
   try:
     await writeCryptarchiaPrefixedInner(conn, wireReq)
     debug "IBD GetTip write ok", peer, requestBytes = wireReq.len
-    let p = (await readCryptarchiaPrefixedInner(conn)).valueOr:
+    let p = (await readCryptarchiaPrefixedInner(conn, MaxSyncResponseWireSize)).valueOr:
       debug "IBD GetTip response read failed", peer
       return Opt.none(GetTipResponse)
     debug "IBD GetTip read ok", peer, responseBytes = p.len
@@ -257,7 +257,7 @@ proc downloadBlocks*(
         blocksRead = 0
         prevId: BlockId
       while true:
-        let readFut = readCryptarchiaPrefixedInner(conn)
+        let readFut = readCryptarchiaPrefixedInner(conn, MaxSyncResponseWireSize)
         if not await readFut.withTimeout(streamTimeout):
           debug "Sync: download stream read timed out",
             peer, blocksRead, timeout = streamTimeout

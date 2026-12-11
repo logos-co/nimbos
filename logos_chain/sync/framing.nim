@@ -31,19 +31,25 @@ func addPrefixLengthToPayload*(inner: seq[byte]): seq[byte] {.raises: [BincodeEr
   framed
 
 proc readCryptarchiaPrefixedInner*(
-    conn: Connection
+    conn: Connection, maxLen: uint64
 ): Future[Opt[seq[byte]]] {.async: (raises: [CancelledError]).} =
   ## Read LE ``uint32`` inner length, then exactly ``innerLen`` bytes.
+  ## Returns none for an inner length above ``maxLen``.
   try:
     var lenPrefix = newSeqUninit[byte](CryptarchiaSyncInnerLengthPrefixSize)
     await conn.readExactly(addr lenPrefix[0], CryptarchiaSyncInnerLengthPrefixSize)
-    let innerLen = int(uint32.fromBytesLE(lenPrefix.toOpenArray(
-        0, CryptarchiaSyncInnerLengthPrefixSize - 1)))
+    let innerLen = uint32.fromBytesLE(lenPrefix.toOpenArray(
+        0, CryptarchiaSyncInnerLengthPrefixSize - 1))
+    # The peer sets the length, so the check runs before the allocation.
+    if uint64(innerLen) > maxLen:
+      debug "Sync wire frame too large", innerLen, maxLen
+      return Opt.none(seq[byte])
     if innerLen == 0:
       Opt.some(newSeq[byte]())
     else:
-      var inner = newSeqUninit[byte](innerLen)
-      await conn.readExactly(addr inner[0], innerLen)
+      let n = int(innerLen)
+      var inner = newSeqUninit[byte](n)
+      await conn.readExactly(addr inner[0], n)
       debug "Sync wire read ok", innerBytes = inner.len
       Opt.some(inner)
   except BincodeError as exc:

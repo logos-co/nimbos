@@ -9,10 +9,27 @@
 {.used.}
 
 import
-  stew/byteutils as byteutils,
   bincode,
+  chronos/unittest2/asynctests,
+  libp2p/stream/bufferstream,
+  stew/byteutils as byteutils,
   ../../testutil,
   ../../../logos_chain/sync/[framing, types]
+
+const testMaxLen = 8'u64
+
+proc readFramed(
+    inner: seq[byte]
+): Future[Opt[seq[byte]]] {.async: (raises: [CancelledError]).} =
+  ## Reads `inner`, framed with its true length, under `testMaxLen`.
+  let conn = BufferStream.new()
+  defer:
+    await noCancel conn.close()
+  try:
+    await conn.pushData(addPrefixLengthToPayload(inner))
+  except BincodeError, LPStreamError:
+    raiseAssert getCurrentExceptionMsg()
+  await readCryptarchiaPrefixedInner(conn, testMaxLen)
 
 suite "sync/framing (u32 inner length prefix)":
   test "GetTip request wire frame is u32 inner length then bincode":
@@ -34,5 +51,26 @@ suite "sync/framing (u32 inner length prefix)":
     except BincodeError as exc:
       fail exc.msg
     check m.get.kind == rmGetTip
+
+  test "largest DownloadBlocksRequest encodes to MaxSyncRequestWireSize":
+    let
+      req = RequestMessage(
+        kind: rmDownloadBlocksRequest,
+        downloadBlocksRequest: DownloadBlocksRequest(
+          knownBlocks: KnownBlocks(
+            additionalBlocks: newSeq[BlockId](MaxKnownAdditionalBlocks))))
+      inner = try:
+        encode(req, cryptarchiaSyncBincodeConfig)
+      except BincodeError as exc:
+        fail exc.msg
+    check uint64(inner.len) == MaxSyncRequestWireSize
+
+  asyncTest "readCryptarchiaPrefixedInner rejects an inner length above maxLen":
+    # The full payload follows the prefix, so only the length check returns none.
+    check (await readFramed(newSeq[byte](int(testMaxLen) + 1))).isNone
+
+  asyncTest "readCryptarchiaPrefixedInner accepts an inner length equal to maxLen":
+    let inner = @[1'u8, 2, 3, 4, 5, 6, 7, 8]
+    check (await readFramed(inner)) == Opt.some(inner)
 
 {.pop.}

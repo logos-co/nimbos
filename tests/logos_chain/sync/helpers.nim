@@ -61,11 +61,12 @@ proc startTestProcessor(chain: Chain): BlockProcessor =
   bp
 
 proc mountTestServer*(
-    sw: Switch, chain: Chain, protocol = testChainSyncProtocol
+    sw: Switch, chain: Chain, protocol = testChainSyncProtocol,
+    requestReadTimeout = RequestReadTimeout,
 ) {.raises: [LPError].} =
   ## Syncer that only serves. Its processor loop does not run.
   let syncer = Syncer.init(sw, BlockProcessor.new(chain), protocol, nil)
-  mountCryptarchiaSyncHandler(syncer)
+  mountCryptarchiaSyncHandler(syncer, requestReadTimeout)
 
 template withProcessor*(chain: Chain, body: untyped) =
   ## Running processor over `chain`, stopped after `body`.
