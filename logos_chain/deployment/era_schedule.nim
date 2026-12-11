@@ -112,7 +112,7 @@ func reqRecord(root: YamlNode, path: seq[string]): Result[EraParameters, string]
         ? reqUInt(root, epochConfig & "epoch_period_nonce_stabilization", uint8)],
       securityParam: ? reqUInt32(root, c & "security_param"),
       slotActivationCoeff: ? reqRatio(root, c & "slot_activation_coeff"),
-      learningRate: ? reqFloat(root, c & "learning_rate"),
+      learningRate: ? reqRatio(root, c & "learning_rate"),
       uncleReferenceWindowInBlock:
         ? reqUInt32(root, c & "uncle_reference_window_in_block"),
       maxUncles: ? reqUInt(root, c & "max_uncles", uint8),

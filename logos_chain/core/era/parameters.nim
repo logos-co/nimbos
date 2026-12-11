@@ -11,7 +11,7 @@
 {.push raises: [], gcsafe.}
 
 import
-  std/[math, sequtils],
+  std/sequtils,
   results,
   stew/endians2,
   stint,
@@ -45,7 +45,9 @@ type
     epochConfig*: array[3, uint8]
     securityParam*: uint32
     slotActivationCoeff*: Ratio
-    learningRate*: float64
+    learningRate*: Ratio
+      # A ratio, not `binary64`: follows lips PR #529 (not merged),
+      # https://github.com/logos-co/logos-lips/pull/529
     uncleReferenceWindowInBlock*: uint32
     maxUncles*: uint8
     maxTransactions*: uint16
@@ -140,9 +142,6 @@ func put(o: var seq[byte], x: SomeEndianInt) =
 func put(o: var seq[byte], x: UInt128) =
   o.add(x.toBytesLE)
 
-func put(o: var seq[byte], x: float64) =
-  o.put(cast[uint64](x))
-
 func put(o: var seq[byte], phases: array[3, uint8]) =
   o.add(phases)
 
@@ -179,7 +178,7 @@ func validate*(p: EraParameters): Result[void, ParameterError] =
     return err(ParameterError.UnsupportedVersion)
 
   # `ratio`: "assert r.den != 0".
-  if [p.blend.messageFrequencyPerRound, f,
+  if [p.blend.messageFrequencyPerRound, f, c.learningRate,
       p.executionMarket.feeAdjustmentRate,
       p.executionMarket.emaSmoothingFactor,
       p.storageMarket.maxAdjustmentFactor,
@@ -188,9 +187,11 @@ func validate*(p: EraParameters): Result[void, ParameterError] =
         it.den == 0):
     return err(ParameterError.ZeroDenominator)
 
-  # `binary64`: finite, not negative, and not negative zero.
-  if classify(c.learningRate) notin {fcNormal, fcSubnormal, fcZero} or
-      c.learningRate < 0:
+  # "`learning_rate` is above 0 and at most 2", from lips PR #529 (not
+  # merged): https://github.com/logos-co/logos-lips/pull/529
+  # `uint64`, because `2 × den` does not fit `uint32` for `den >= 2^31`.
+  if c.learningRate.num == 0 or
+      uint64(c.learningRate.num) > 2 * uint64(c.learningRate.den):
     return err(ParameterError.InvalidLearningRate)
 
   # "the numerator of `slot_activation_coeff` and the slot length are at
@@ -202,10 +203,9 @@ func validate*(p: EraParameters): Result[void, ParameterError] =
   if c.epochConfig.anyIt(it == 0):
     return err(ParameterError.ZeroEpochPhase)
 
-  # "`slot_activation_coeff` is below 1 ... at least 1/PRECISION".
-  # The check must agree with the value that total stake inference uses:
-  # truncate(f × PRECISION), with PRECISION = 1000.
-  if f.num >= f.den or uint64(f.num) * 1000 div f.den == 0:
+  # "`slot_activation_coeff` is below 1". lips PR #529 (not merged) drops the
+  # lower bound 1/PRECISION: https://github.com/logos-co/logos-lips/pull/529
+  if f.num >= f.den:
     return err(ParameterError.ActivationCoeffOutOfRange)
 
   # "⌊k/(4f)⌋ is at least 1".

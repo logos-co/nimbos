@@ -32,7 +32,7 @@ const
       epochConfig: [3'u8, 3, 4],
       securityParam: 30,
       slotActivationCoeff: Ratio(num: 1, den: 20),
-      learningRate: 0.5,
+      learningRate: Ratio(num: 1, den: 2),
       uncleReferenceWindowInBlock: 12,
       maxUncles: 4,
       maxTransactions: 1024,
@@ -105,7 +105,7 @@ const
       epochConfig: [12'u8, 13, 14],
       securityParam: 15,
       slotActivationCoeff: Ratio(num: 16, den: 17),
-      learningRate: 18.0,
+      learningRate: Ratio(num: 2, den: 4),
       uncleReferenceWindowInBlock: 19,
       maxUncles: 24,
       maxTransactions: 52,
@@ -155,8 +155,11 @@ const
     mempool: MempoolParameters(
       transactionTtlInSeconds: 43, retirementGraceInSeconds: 44))
 
-  # The 440 bytes of `interopRecord`, in lowercase hex. They come from a
-  # published test vector, not from `encode`.
+  # The 440 bytes of `interopRecord`, in lowercase hex. They come from the
+  # `encode` pseudocode of Bedrock Eras, run in Python with the change of
+  # lips PR #529 (`learning_rate` as a ratio), not from `encode`.
+  # `learning_rate` is 2/4, not reduced, so the vector also shows that a ratio
+  # is encoded as given.
   interopRecordHex* =
     # version
     "0100" &
@@ -167,7 +170,7 @@ const
     "0c00000000000000" &
     # cryptarchia, execution_market, storage_market, block_rewards and
     # gas_profile
-    "0c0d0e0f00000010000000110000000000000000003240130000001834004700" &
+    "0c0d0e0f00000010000000110000000200000004000000130000001834004700" &
     "0000140000001600000000000000190000001a000000000000001b0000000000" &
     "00001c0000001d00000020000000210000000000000022000000000000002300" &
     "0000000000002400000000000000250000000000000027000000000000002800" &

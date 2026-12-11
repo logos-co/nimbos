@@ -33,7 +33,9 @@ eras:
       slot_activation_coeff:
         numerator: 16
         denominator: 17
-      learning_rate: 18.0
+      learning_rate:
+        numerator: 2
+        denominator: 4
       uncle_reference_window_in_block: 19
       max_uncles: 24
       max_transactions: 52

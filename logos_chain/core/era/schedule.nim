@@ -117,12 +117,14 @@ func init*(
     template c: CryptarchiaParameters = record.cryptarchia
     template f: Ratio = c.slotActivationCoeff
     let
-      # This cannot overflow. `validate` makes `f.den <= 1000 × f.num`, so the
-      # epoch length is at most 765 × 1000 × k < 2^52.
-      epochLength =
-        (uint64(c.epochConfig[0]) + c.epochConfig[1] + c.epochConfig[2]) *
-        (uint64(c.securityParam) * f.den div f.num)
       overflow = ScheduleError(kind: ScheduleErrorKind.BoundaryOverflow, era: n)
+      # `k × f.den` fits `uint64`, but the phase sum times `⌊k/f⌋` can wrap:
+      # `validate` puts no lower bound on `f`.
+      epochLength = checkedMulAdd(
+          0,
+          uint64(c.epochConfig[0]) + c.epochConfig[1] + c.epochConfig[2],
+          uint64(c.securityParam) * f.den div f.num).valueOr:
+        return err(overflow)
       (firstSlot, eraStart) =
         if n == 0:
           (0'u64, startTime)

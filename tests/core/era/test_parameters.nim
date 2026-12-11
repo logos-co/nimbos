@@ -34,10 +34,20 @@ suite "core/era/parameters":
     p.blockRewards.maxEmissionPerBlock.den = 0
     check validate(p).error == ParameterError.ZeroDenominator
 
-  test "validate rejects a negative zero learning rate":
+  test "validate rejects a learning rate of 0 or above 2":
     var p = validRecord
-    p.cryptarchia.learningRate = -0.0
+    p.cryptarchia.learningRate = Ratio(num: 0, den: 1)
     check validate(p).error == ParameterError.InvalidLearningRate
+    p.cryptarchia.learningRate = Ratio(num: 201, den: 100)
+    check validate(p).error == ParameterError.InvalidLearningRate
+
+  test "validate accepts a learning rate of 2":
+    # `2 × den` does not fit `uint32` here, so a `uint32` check rejects it.
+    var p = validRecord
+    p.cryptarchia.learningRate = Ratio(num: 2, den: 1)
+    check validate(p).isOk
+    p.cryptarchia.learningRate = Ratio(num: uint32.high, den: 1'u32 shl 31)
+    check validate(p).isOk
 
   test "validate rejects a zero slot length":
     var p = validRecord
@@ -49,10 +59,9 @@ suite "core/era/parameters":
     p.cryptarchia.epochConfig[1] = 0
     check validate(p).error == ParameterError.ZeroEpochPhase
 
-  test "validate rejects an activation coefficient below 1/1000":
-    # 1 × 1000 div 1001 = 0.
+  test "validate rejects an activation coefficient of 1":
     var p = validRecord
-    p.cryptarchia.slotActivationCoeff = Ratio(num: 1, den: 1001)
+    p.cryptarchia.slotActivationCoeff = Ratio(num: 20, den: 20)
     check validate(p).error == ParameterError.ActivationCoeffOutOfRange
 
   test "validate rejects floor(k / (4f)) = 0":
