@@ -205,13 +205,15 @@ proc dispatchCryptarchiaSyncRequest(
       conn, syncer.consensus, syncer.processor.blockStore,
       reqMsg.downloadBlocksRequest, ibdInProgress)
 
-proc mountCryptarchiaSyncHandler*(syncer: Syncer) {.raises: [LPError].} =
+proc mountCryptarchiaSyncHandler*(
+    syncer: Syncer, requestReadTimeout = RequestReadTimeout
+) {.raises: [LPError].} =
   proc handle(conn: Connection, proto: string) {.async: (raises: [CancelledError]).} =
     defer:
       await noCancel conn.close()
     try:
       let readFut = readCryptarchiaPrefixedInner(conn, MaxSyncRequestWireSize)
-      if not await readFut.withTimeout(RequestReadTimeout):
+      if not await readFut.withTimeout(requestReadTimeout):
         debug "Sync handler: request read timed out"
         return
       let inner = (await readFut).valueOr:

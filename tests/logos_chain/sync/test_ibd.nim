@@ -242,16 +242,20 @@ suite "sync/initial_block_download (download blocks)":
         (await queryFirstFrame(client, server.peerInfo.peerId, MaxKnownAdditionalBlocks + 1)).isNone
 
   asyncTest "sync handler closes a stream that sends no request":
-    let
-      genesis = testGenesisBlock()
-      serverChain = initTestChain(genesis)
-      clientChain = initTestChain(genesis)
-    withSyncPair(serverChain, clientChain):
-      let conn = await client.dial(server.peerInfo.peerId, testChainSyncProtocol)
+    const requestReadTimeout = 100.milliseconds
+    withSwitches:
+      let
+        server = startSwitch()
+        client = startSwitch()
+      mountTestServer(
+        server, initTestChain(testGenesisBlock()),
+        requestReadTimeout = requestReadTimeout)
+      let conn = await client.dial(
+        server.peerInfo.peerId, server.peerInfo.addrs, testChainSyncProtocol)
       try:
         let readFut = readCryptarchiaPrefixedInner(conn, MaxSyncResponseWireSize)
         check:
-          await readFut.withTimeout(RequestReadTimeout + 2.seconds)
+          await readFut.withTimeout(requestReadTimeout + 2.seconds)
           (await readFut).isNone
       finally:
         await noCancel conn.close()
