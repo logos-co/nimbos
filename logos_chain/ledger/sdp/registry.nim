@@ -7,13 +7,17 @@
 
 ## Spec: [Service Declaration Protocol v1.8.0](https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/bedrock-service-declaration-protocol.md)
 
+# The links in this file are to SDP 1.8.0, the version that this code
+# follows. In SDP 1.9.0 the service parameters have no `epoch`, but
+# `ServiceParameters` still has it.
+
 {.push raises: [], gcsafe.}
 
 import
   std/tables,
   ./blend_rewards,
   ./state as sdpState,
-  ../../deployment/deployment_settings as deploy
+  ../../core/era/parameters
 
 export blend_rewards, sdpState
 
@@ -43,28 +47,31 @@ func validateInactivityPeriod(params: ServiceParameters) =
     "inactivity_period must be >= " & $SnapshotFinalizationDelay & " epochs"
 
 func blendRewardsParams*(
-    settings: deploy.DeploymentSettings, slotsPerEpoch: uint64
+    record: EraParameters, slotsPerEpoch: uint64
 ): BlendRewardsParams =
-  ## Reward parameters from the deployment settings; rounds per epoch equals
-  ## slots per epoch since the round duration is the slot duration.
+  ## Reward parameters from an era record; rounds per epoch equals slots per
+  ## epoch since the round duration is the slot duration.
+  template blend: BlendParameters = record.blend
+  let frequency = blend.messageFrequencyPerRound
   BlendRewardsParams(
     roundsPerEpoch: slotsPerEpoch,
-    messageFrequencyPerRound:
-      settings.blend.core.scheduler.cover.messageFrequencyPerRound,
-    numBlendLayers: uint64(settings.blend.common.numBlendLayers),
-    dataReplicationFactor: uint64(settings.blend.common.dataReplicationFactor),
-    minimumNetworkSize: uint64(settings.blend.common.minimumNetworkSize),
-    activityThresholdSensitivity:
-      uint64(settings.blend.core.activityThresholdSensitivity))
+    # Temporary: a float until the core quota uses the exact ratio.
+    messageFrequencyPerRound: float64(frequency.num) / float64(frequency.den),
+    numBlendLayers: blend.numBlendLayers,
+    dataReplicationFactor: blend.dataReplicationFactor,
+    minimumNetworkSize: blend.minimumNetworkSize,
+    activityThresholdSensitivity: blend.activityThresholdSensitivity)
 
 func init*(
     T: type SdpRegistry,
-    sdpConfig: deploy.SdpConfig,
+    record: EraParameters,
     rewardsParams: BlendRewardsParams,
 ): T =
   let bnParams = ServiceParameters(
-    inactivityPeriod: sdpConfig.bn.inactivityPeriod,
-    epoch: sdpConfig.bn.epoch,
+    inactivityPeriod: record.cryptarchia.serviceParams[ServiceType.bn],
+    # The record has no activation epoch, so the service is active from
+    # genesis.
+    epoch: 0,
   )
   validateInactivityPeriod(bnParams)
   validateBlendRewardsParams(rewardsParams)
@@ -73,7 +80,7 @@ func init*(
     snapshots: SdpSnapshots(),
     params: SdpParams(
       parameters: [(ServiceType.bn, bnParams)].toTable(),
-      minStake: sdpConfig.minStake.threshold,
+      minStake: record.cryptarchia.minStake,
       rewardsParams: rewardsParams,
     ),
     lastEpochStarted: Opt.none(EpochNumber),

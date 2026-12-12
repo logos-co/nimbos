@@ -11,6 +11,10 @@
 ## [Blend Protocol v1.6.0](https://github.com/logos-co/logos-lips/blob/fddc2c1911626f7b1949360b8924bb6c05252bff/docs/blockchain/raw/blend-protocol.md)
 ## §Proof of Selection, §Rewarding.
 
+# The links are to the versions that this code follows. Blend Protocol 1.9.0
+# replaces `beta_C` and `beta_D` with `beta_max`, but this code still uses
+# `beta_C`.
+
 {.push raises: [], gcsafe.}
 
 import
@@ -80,8 +84,6 @@ func validateBlendRewardsParams*(params: BlendRewardsParams) =
   doAssert params.messageFrequencyPerRound > 0.0,
     "message_frequency_per_round must be positive"
   doAssert params.numBlendLayers > 0, "num_blend_layers must be positive"
-  doAssert params.minimumNetworkSize > 0,
-    "minimum_network_size must be positive"
   doAssert float64(params.roundsPerEpoch) * params.messageFrequencyPerRound *
       float64(params.numBlendLayers) > 0.0,
     "C * beta_C must be positive"

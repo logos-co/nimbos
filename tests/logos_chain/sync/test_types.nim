@@ -239,10 +239,11 @@ suite "sync/types (cryptarchia u32 length-prefixed wire fixtures 1-9)":
         fail getCurrentExceptionMsg()
     check u32LengthPrefixedHex(inner4) == exp4
 
-    let pr = parseDeploymentSettings(readFile(deploymentSettingsPath))
+    let pr = parseDeploymentSettings(
+      readFile(deploymentSettingsPath), deploymentSettingsPath.parentDir)
     require pr.isOk
     let
-      validGenesisTx = pr.get.cryptarchia.genesisState.validGenesisTx
+      validGenesisTx = pr.get.genesisState.validGenesisTx
       genesisFromDeployment = createGenesisBlock(validGenesisTx)
       genesisWire = try:
         encode(genesisFromDeployment, cryptarchiaSyncBincodeConfig)

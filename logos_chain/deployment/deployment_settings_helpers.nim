@@ -8,7 +8,7 @@
 {.push raises: [].}
 
 import
-  std/[math, strutils],
+  std/strutils,
   chronos,
   results,
   stew/[assign2, byteutils],
@@ -79,12 +79,6 @@ template reqParsed(
   except ValueError:
     err("deployment-settings: expected " & expectedType & " at " & path.join("."))
 
-func reqInt*(root: YamlNode, path: openArray[string]): Result[int, string] =
-  reqParsed(root, path, parseInt, "integer")
-
-func reqFloat*(root: YamlNode, path: openArray[string]): Result[float, string] =
-  reqParsed(root, path, parseFloat, "float")
-
 func reqUInt64*(root: YamlNode, path: openArray[string]): Result[uint64, string] =
   let s = ? reqScalar(root, path)
   # `parseBiggestUInt` also accepts a leading `+` and `_` between digits.
@@ -108,38 +102,6 @@ func reqUInt*(
 
 func reqUInt32*(root: YamlNode, path: openArray[string]): Result[uint32, string] =
   reqUInt(root, path, uint32)
-
-func parseDecimalRatio(s: string): NonNegativeRatio {.raises: [ValueError].} =
-  ## Exact decimal-scalar → rational conversion (`"0.5"` → 5/10, `"1"` → 1/1).
-  ## No float ever materialises, so consensus parameters parse
-  ## deterministically on every platform and toolchain.
-  let t = strip(s)
-  if t.len == 0 or t.contains({'e', 'E', '-', '+'}):
-    raise newException(ValueError, "expected a plain non-negative decimal")
-  let parts = t.split('.')
-  case parts.len
-  of 1:
-    NonNegativeRatio(num: parseBiggestUInt(parts[0]), den: 1)
-  of 2:
-    if parts[1].len == 0 or parts[1].len > 18:
-      raise newException(ValueError, "unsupported decimal precision")
-    NonNegativeRatio(
-      num: parseBiggestUInt(parts[0] & parts[1]),
-      den: 10'u64 ^ parts[1].len)
-  else:
-    raise newException(ValueError, "malformed decimal")
-
-func reqDecimalRatio*(
-    root: YamlNode, path: openArray[string]): Result[NonNegativeRatio, string] =
-  reqParsed(root, path, parseDecimalRatio, "decimal ratio")
-
-func parseSlotDurationSeconds(s: string): Duration {.raises: [ValueError].} =
-  ## ``time.slot_duration`` YAML scalar: seconds as a float (e.g. ``'1.0'``).
-  let secs = parseFloat(s)
-  nanoseconds(int64(secs * float(nanoseconds(seconds(1)))))
-
-func reqSlotDuration*(root: YamlNode, path: openArray[string]): Result[Duration, string] =
-  reqParsed(root, path, parseSlotDurationSeconds, "slot duration in seconds")
 
 func parseByteSeqNode(node: YamlNode, path: string): Result[seq[byte], string] =
   if node.kind != ySequence:

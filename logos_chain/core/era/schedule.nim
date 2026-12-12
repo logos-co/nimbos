@@ -26,9 +26,8 @@ export parameters, Hash32, BlockId
 type
   Era = object
     firstEpoch: EpochNumber
-    version: uint16
+    parameters: EraParameters
     epochLength: uint64
-    slotLength: uint64
     firstSlot: SlotNumber
     startTime: uint64
     forkDigest: Hash32
@@ -144,15 +143,14 @@ func init*(
               return err(overflow)
             time = checkedMulAdd(
                 previous.startTime, slot - previous.firstSlot,
-                previous.slotLength).valueOr:
+                previous.parameters.time.slotDurationInSeconds).valueOr:
               return err(overflow)
           (slot, time)
     eraDigests.add(era_digest(entry.firstEpoch, entry.parameters.encode))
     eras.add(Era(
       firstEpoch: entry.firstEpoch,
-      version: entry.parameters.version,
+      parameters: entry.parameters,
       epochLength: epochLength,
-      slotLength: entry.parameters.time.slotDurationInSeconds,
       firstSlot: firstSlot,
       startTime: eraStart,
       forkDigest: fork_digest(genesisId, eraDigests)))
@@ -165,13 +163,17 @@ func len*(s: EraSchedule): int =
 func fork_digest*(s: EraSchedule, n: int): Hash32 =
   s.eras[n].forkDigest
 
+func parameters*(s: EraSchedule, n: int): EraParameters =
+  ## The parameter record of era `n`.
+  s.eras[n].parameters
+
 func epoch_length*(s: EraSchedule, n: int): uint64 =
   ## The number of slots in an epoch of era `n`.
   s.eras[n].epochLength
 
 func slot_length*(s: EraSchedule, n: int): uint64 =
   ## The length of a slot of era `n`, in seconds.
-  s.eras[n].slotLength
+  s.eras[n].parameters.time.slotDurationInSeconds
 
 func first_slot_of_era*(s: EraSchedule, n: int): SlotNumber =
   s.eras[n].firstSlot
@@ -205,7 +207,8 @@ func slot_of_time*(s: EraSchedule, t: uint64): Opt[SlotNumber] =
   # slot, and a slot lasts at least 1 second.
   let n = s.last_era_from(startTime, t)
   template era: Era = s.eras[n]
-  Opt.some(era.firstSlot + (t - era.startTime) div era.slotLength)
+  Opt.some(era.firstSlot +
+    (t - era.startTime) div era.parameters.time.slotDurationInSeconds)
 
 func era_in_force*(s: EraSchedule, t: uint64): Opt[int] =
   ## The era of the slot of time `t`. None before the start time of era 0.
@@ -216,7 +219,8 @@ func era_in_force*(s: EraSchedule, t: uint64): Opt[int] =
 func refuses_earlier_transactions(s: EraSchedule, n: int): bool =
   # `validate` accepts only version 1, and a version-1 era after a version-1
   # era refuses nothing. So this is false for every schedule today.
-  n > 0 and not (s.eras[n - 1].version == 1 and s.eras[n].version == 1)
+  n > 0 and not (s.eras[n - 1].parameters.version == 1 and
+      s.eras[n].parameters.version == 1)
 
 func accepts_fork_digest*(s: EraSchedule, n: int, digest: Hash32): bool =
   ## Whether era `n` accepts a transaction that carries `digest`.

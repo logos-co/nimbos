@@ -16,6 +16,7 @@ import
   results,
   stint,
   ../core/types,
+  ../core/era/schedule,
   ../consensus/clock,
   ./pol_verifier
 
@@ -94,6 +95,7 @@ type
   LedgerConfig* = object
     ## Chain configuration. Remaining fields land with the modules that
     ## need them (SDP).
+    eras*: EraSchedule
     epochSchedule*: EpochSchedule
     slotActivationCoeff*: NonNegativeRatio ## f — exact, keyed into the lottery table
     learningRateFixed*: uint64 ## fixedPoint(beta) — stake-inference input
