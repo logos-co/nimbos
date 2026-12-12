@@ -13,7 +13,7 @@ import
   ../../logos_chain/ledger/epoch_state,
   ./test_helpers
 
-const mainnetF = NonNegativeRatio(num: 1, den: 30)
+const mainnetF = Ratio(num: 1, den: 30)
 
 suite "ledger/epoch_state":
   test "genesis ctor seeds nonce, root, stake and lottery":
@@ -29,7 +29,7 @@ suite "ledger/epoch_state":
 
   test "genesis ctor rejects an unsupported f":
     check genesisEpochState(
-      0, fe(7), fe(9), 1000, NonNegativeRatio(num: 2, den: 30)).isErr
+      0, fe(7), fe(9), 1000, Ratio(num: 2, den: 30)).isErr
 
   test "nonce chain is deterministic and input-sensitive":
     let base = accumulateNonce(fe(1), fe(2), 5)

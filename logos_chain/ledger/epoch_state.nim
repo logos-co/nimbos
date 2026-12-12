@@ -47,7 +47,7 @@ func withLottery(
   next
 
 func withLottery(
-    state: EpochState, totalStake: uint64, f: NonNegativeRatio,
+    state: EpochState, totalStake: uint64, f: Ratio,
 ): Result[EpochState, LedgerError] =
   ## Copy of `state` with `totalStake` and freshly derived (t₀, t₁).
   let values = lottery_constants(f, totalStake).valueOr:
@@ -59,7 +59,7 @@ proc genesisEpochState*(
     nonce: FieldElement,
     root: FieldElement,
     totalStake: uint64,
-    f: NonNegativeRatio,
+    f: Ratio,
 ): Result[EpochState, LedgerError] =
   ## Seed state for epoch 0 (active) or epoch 1 (next) at chain start.
   # Epochs 0 and 1 carry the base Blend difficulty. No complete input
@@ -133,15 +133,13 @@ func rotate(
   # running values when whole epochs passed without a block — nothing was
   # snapshotted then), refresh D from the observed density plus one
   # zero-density correction per skipped epoch, reseed the next snapshot.
-  let
-    period = nonceContributionPeriod(cfg.epochSchedule)
-    fFixed = fixedPoint(cfg.slotActivationCoeff)
+  let period = nonceContributionPeriod(cfg.epochSchedule)
   var stake = total_stake_inference(
     t.activeEpoch.totalStake, t.blockDensity.density, period,
-    cfg.learningRateFixed, fFixed)
+    cfg.learningRate, cfg.slotActivationCoeff)
   for _ in (t.activeEpoch.epoch + 1) ..< newEpoch:
     stake = total_stake_inference(
-      stake, 0, period, cfg.learningRateFixed, fFixed)
+      stake, 0, period, cfg.learningRate, cfg.slotActivationCoeff)
   # Blend difficulty chain: one epoch close per crossed epoch. A skipped
   # epoch reads as no load and eases the threshold one clamp step.
   # Epoch e+1's value derives from epoch e-1's closed load and epoch e's

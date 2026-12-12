@@ -58,7 +58,7 @@ func zksignFixtureInput*(): ZkSignWitnessInput =
 
 func polFixtureInput*(): PolWitnessInput =
   let lottery = lottery_constants(
-    NonNegativeRatio(num: 1, den: 10), PolFixtureTotalStake).expect("supported f")
+    Ratio(num: 1, den: 10), PolFixtureTotalStake).expect("supported f")
   var input = PolWitnessInput(
     slotNumber: PolFixtureSlot,
     epochNonce: fr(PolFixtureEpochNonce),

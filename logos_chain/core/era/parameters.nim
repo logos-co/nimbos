@@ -18,15 +18,11 @@ import
   stint,
   ../mantle/primitives
 
-export stint, primitives
+from ../utils import Ratio
+
+export stint, primitives, Ratio
 
 type
-  # Temporary: two ratio types exist until #315 moves the users of
-  # `NonNegativeRatio` to this type and deletes `NonNegativeRatio`.
-  Ratio* = object
-    ## A fraction `num / den`. The era record encodes it as two `uint32`, not reduced.
-    num*, den*: uint32
-
   BlendParameters* = object
     numBlendLayers*: uint64
     minimumNetworkSize*: uint64

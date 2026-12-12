@@ -16,10 +16,10 @@ import
 suite "consensus/clock":
   test "slotsForBlocks is ⌊blocks/f⌋ for every deployment":
     check:
-      slotsForBlocks(5, NonNegativeRatio(num: 1, den: 2)) == 10
-      slotsForBlocks(2160, NonNegativeRatio(num: 1, den: 30)) == 64800 # mainnet
-      slotsForBlocks(30, NonNegativeRatio(num: 1, den: 20)) == 600 # devnet
-      slotsForBlocks(30, NonNegativeRatio(num: 1, den: 10)) == 300 # standalone
+      slotsForBlocks(5, Ratio(num: 1, den: 2)) == 10
+      slotsForBlocks(2160, Ratio(num: 1, den: 30)) == 64800 # mainnet
+      slotsForBlocks(30, Ratio(num: 1, den: 20)) == 600 # devnet
+      slotsForBlocks(30, Ratio(num: 1, den: 10)) == 300 # standalone
 
   test "epoch length is 10⌊k/f⌋":
     check testSchedule.epochLength == 100

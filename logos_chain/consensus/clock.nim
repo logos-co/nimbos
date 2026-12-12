@@ -11,10 +11,10 @@ import
   std/times,
   results
 
-from ../core/utils import NonNegativeRatio
+from ../core/utils import Ratio
 from ../core/mantle/primitives import SlotNumber, EpochNumber
 
-export results, NonNegativeRatio, SlotNumber, EpochNumber
+export results, Ratio, SlotNumber, EpochNumber
 
 type
   WallclockSeconds* = uint64
@@ -35,16 +35,17 @@ proc nowWallclockSeconds*(): WallclockSeconds =
   ## Returns current system time in wallclock seconds (non-negative unix timestamp).
   uint64(max(getTime().toUnix(), 0'i64))
 
-func slotsForBlocks*(blocks: uint64, f: NonNegativeRatio): uint64 =
+func slotsForBlocks*(blocks: uint64, f: Ratio): uint64 =
   ## ⌊blocks/f⌋, the expected slots to produce `blocks` blocks at rate `f`.
   doAssert f.num > 0 and f.den > 0
   blocks * f.den div f.num
 
-func blocksForSlots*(slots: uint64, f: NonNegativeRatio): uint64 =
+func blocksForSlots*(slots: uint64, f: Ratio): uint64 =
   ## ⌊slots·f⌋, the expected blocks in `slots` slots at rate `f`.
   # The first term counts the whole multiples of `f.den`. The second term
-  # counts the remainder. This form is exact, and its products stay small for
-  # each supported `f`.
+  # counts the remainder. This form is exact. The second product is below
+  # 2^64, because both parts of `f` are `uint32`. The first product is at
+  # most `slots`, because the era record rules make `f` less than 1.
   doAssert f.den > 0
   slots div f.den * f.num + slots mod f.den * f.num div f.den
 

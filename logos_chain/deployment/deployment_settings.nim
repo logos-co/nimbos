@@ -48,10 +48,6 @@ const
   # The quota circuit compares 20-bit integers.
   MaxCircuitQuota = 1'u64 shl 20
 
-func toNonNegativeRatio*(r: Ratio): NonNegativeRatio =
-  # Temporary: the users of `NonNegativeRatio` move to `Ratio` later in #315.
-  NonNegativeRatio(num: r.num, den: r.den)
-
 func rewardTargetCap*(c: CryptarchiaParameters): UInt256 =
   ## `REWARD_TARGET_CAP`: the field modulus shifted right by `minimum_difficulty`.
   if c.minimumDifficulty >= 256:
@@ -72,7 +68,7 @@ func expectedBlocksPerEpoch*(eras: EraSchedule, n: int): uint64 =
   ## `EXPECTED_BLOCKS_PER_EPOCH` of era `n`: the epoch length times `f`.
   blocksForSlots(
     eras.epoch_length(n),
-    eras.parameters(n).cryptarchia.slotActivationCoeff.toNonNegativeRatio)
+    eras.parameters(n).cryptarchia.slotActivationCoeff)
 
 func validateStructure(root: YamlNode): Result[void, string] =
   template needPath(path: openArray[string]) =
@@ -187,7 +183,7 @@ func validateEra(eras: EraSchedule, n: int): Result[void, string] =
   need(blend.numBlendLayers > 0 and blend.messageFrequencyPerRound.num > 0,
     "num_blend_layers and message_frequency_per_round must be above 0")
   # This release has lottery constants only for some `f`.
-  need(isSupportedLotteryF(c.slotActivationCoeff.toNonNegativeRatio),
+  need(isSupportedLotteryF(c.slotActivationCoeff),
     "slot_activation_coeff has no lottery constants in this release")
   # The quota circuit compares 20-bit integers, so this release cannot run an
   # era whose leader quota `β · (1 + R_D)` is 2^20 or more.

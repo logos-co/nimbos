@@ -15,7 +15,7 @@ import
   stint,
   libp2p/crypto/ed25519/ed25519,
   ../../logos_chain/core/mantle/[primitives, proofs, utxo],
-  ../../logos_chain/ledger/[mantle_state, stake_inference, types],
+  ../../logos_chain/ledger/[mantle_state, types],
   ../../logos_chain/zk/poseidon2/hasher
 
 from ../../logos_chain/core/crypto/types import ZkPublicKey
@@ -35,8 +35,8 @@ const
   # no faucet, so total stake is the plain UTXO sum.
   testLedgerConfig* = LedgerConfig(
     epochSchedule: testSchedule,
-    slotActivationCoeff: NonNegativeRatio(num: 1, den: 10),
-    learningRateFixed: fixedPoint(NonNegativeRatio(num: 1, den: 1)),
+    slotActivationCoeff: Ratio(num: 1, den: 10),
+    learningRate: Ratio(num: 1, den: 1),
     faucetPk: Opt.none(ZkPublicKey),
     uncleWindowSlots: 20, # keeps the uncle window inside the 60-slot test phases
     # N_b = 100 * 1 div 10 = 10. The reward per claim at genesis is

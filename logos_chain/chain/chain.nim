@@ -16,7 +16,7 @@ import
   ../core/types,
   ../consensus/[clock, consensus_state],
   ../deployment/deployment_settings,
-  ../ledger/[ledger, stake_inference],
+  ../ledger/ledger,
   ../mempool,
   ./[block_store, block_validation, genesis, orphan_pool, proposal, uncle_validation]
 
@@ -87,7 +87,7 @@ func ledgerConfig*(settings: DeploymentSettings): LedgerConfig =
   # loader refuses a schedule of more than one era.
   let
     c = settings.eras.parameters(0).cryptarchia
-    f = c.slotActivationCoeff.toNonNegativeRatio
+    f = c.slotActivationCoeff
     # Each supported `f` is 1 / den. So N_b is the phase sum times
     # `security_param`, which is 3 or more, and the reward divisor is not zero.
     expectedBlocksPerEpoch = settings.eras.expectedBlocksPerEpoch(0)
@@ -99,7 +99,7 @@ func ledgerConfig*(settings: DeploymentSettings): LedgerConfig =
       nonceBuffer: uint64(c.epochConfig[1]),
       nonceStabilization: uint64(c.epochConfig[2])),
     slotActivationCoeff: f,
-    learningRateFixed: fixedPoint(c.learningRate.toNonNegativeRatio),
+    learningRate: c.learningRate,
     faucetPk: Opt.some(settings.genesisState.faucetZkPublicKey),
     uncleWindowSlots: slotsForBlocks(uint64(c.uncleReferenceWindowInBlock), f),
     pow: PowRewardConfig(

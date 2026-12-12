@@ -19,9 +19,8 @@ import
   ../zk/poseidon2/hasher
 
 from ../core/mantle/tx_validation import validateGenesisTxStateless
-from ../core/utils import NonNegativeRatio
 
-export genesis, chronos, NonNegativeRatio
+export genesis, chronos
 
 func yamlGetPathNode*(root: YamlNode, keys: openArray[string]): Opt[YamlNode] =
   var cur = root

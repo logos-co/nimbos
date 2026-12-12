@@ -97,8 +97,8 @@ type
     ## need them (SDP).
     eras*: EraSchedule
     epochSchedule*: EpochSchedule
-    slotActivationCoeff*: NonNegativeRatio ## f — exact, keyed into the lottery table
-    learningRateFixed*: uint64 ## fixedPoint(beta) — stake-inference input
+    slotActivationCoeff*: Ratio ## f — exact, keyed into the lottery table
+    learningRate*: Ratio ## beta of total stake inference
     faucetPk*: Opt[ZkPublicKey] ## excluded from the genesis total-stake sum
     uncleWindowSlots*: uint64 ## ⌊W / f⌋, the uncle reference window in slots
     pow*: PowRewardConfig
