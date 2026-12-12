@@ -86,16 +86,28 @@ func reqFloat*(root: YamlNode, path: openArray[string]): Result[float, string] =
   reqParsed(root, path, parseFloat, "float")
 
 func reqUInt64*(root: YamlNode, path: openArray[string]): Result[uint64, string] =
-  reqParsed(root, path, parseBiggestUInt, "non-negative integer")
+  let s = ? reqScalar(root, path)
+  # `parseBiggestUInt` also accepts a leading `+` and `_` between digits.
+  if s.len > 0 and s.allCharsInSet(Digits):
+    try:
+      return ok(parseBiggestUInt(s))
+    except ValueError:
+      discard
+  err("deployment-settings: expected non-negative integer at " & path.join("."))
+
+func reqUInt*(
+    root: YamlNode, path: openArray[string], T: type SomeUnsignedInt
+): Result[T, string] =
+  # A value that parses but does not fit `T` gets its own message.
+  let v = ? reqUInt64(root, path)
+  if v > uint64(high(T)):
+    return err(
+      "deployment-settings: " & path.join(".") & " exceeds " &
+      $(8 * sizeof(T)) & " bits: " & $v)
+  ok(T(v))
 
 func reqUInt32*(root: YamlNode, path: openArray[string]): Result[uint32, string] =
-  # `reqParsed` drops the message of any `ValueError` and asks for an integer
-  # again. A value that parses but does not fit 32 bits gets its own message.
-  let v = ? reqUInt64(root, path)
-  if v > uint64(high(uint32)):
-    return err(
-      "deployment-settings: " & path.join(".") & " exceeds 32 bits: " & $v)
-  ok(uint32(v))
+  reqUInt(root, path, uint32)
 
 func parseDecimalRatio(s: string): NonNegativeRatio {.raises: [ValueError].} =
   ## Exact decimal-scalar → rational conversion (`"0.5"` → 5/10, `"1"` → 1/1).

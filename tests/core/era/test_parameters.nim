@@ -42,10 +42,10 @@ suite "core/era/parameters":
     check validate(p).error == ParameterError.InvalidLearningRate
 
   test "validate accepts a learning rate of 2":
-    # `2 × den` does not fit `uint32` here, so a `uint32` check rejects it.
     var p = validRecord
     p.cryptarchia.learningRate = Ratio(num: 2, den: 1)
     check validate(p).isOk
+    # `2 × den` does not fit `uint32` here, so a `uint32` check rejects it.
     p.cryptarchia.learningRate = Ratio(num: uint32.high, den: 1'u32 shl 31)
     check validate(p).isOk
 
@@ -58,6 +58,14 @@ suite "core/era/parameters":
     var p = validRecord
     p.cryptarchia.epochConfig[1] = 0
     check validate(p).error == ParameterError.ZeroEpochPhase
+
+  test "validate rejects an epoch length past uint64":
+    # 4 × (2^31 × 2^31 div 1) = 2^64.
+    var p = validRecord
+    p.cryptarchia.epochConfig = [1'u8, 1, 2]
+    p.cryptarchia.securityParam = 1'u32 shl 31
+    p.cryptarchia.slotActivationCoeff = Ratio(num: 1, den: 1'u32 shl 31)
+    check validate(p).error == ParameterError.EpochLengthOverflow
 
   test "validate rejects an activation coefficient of 1":
     var p = validRecord

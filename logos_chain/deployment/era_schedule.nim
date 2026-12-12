@@ -19,21 +19,11 @@ import
   ../core/mantle/primitives,
   ./deployment_settings_helpers
 
-export schedule, dom
+export schedule
 
-func reqUInt(
-    root: YamlNode, path: openArray[string], T: type SomeUnsignedInt
-): Result[T, string] =
-  let v = ? reqUInt64(root, path)
-  if v > uint64(high(T)):
-    return err(
-      "deployment-settings: " & path.join(".") & " exceeds " &
-      $(8 * sizeof(T)) & " bits: " & $v)
-  ok(T(v))
-
-func reqUInt128(root: YamlNode, path: openArray[string]): Result[UInt128, string] =
+func reqUInt128(node: YamlNode, path: openArray[string]): Result[UInt128, string] =
   const maxText = "340282366920938463463374607431768211455" # 2^128 - 1
-  let s = ? reqScalar(root, path)
+  let s = ? reqScalar(node, path)
   # The stint parser wraps on overflow, reads "" as 0, skips spaces and
   # asserts on a radix prefix. Accept only decimal digits up to 2^128 - 1.
   if s.len > 0 and s.allCharsInSet(Digits) and
@@ -44,15 +34,15 @@ func reqUInt128(root: YamlNode, path: openArray[string]): Result[UInt128, string
       discard
   err("deployment-settings: expected an integer below 2^128 at " & path.join("."))
 
-func reqRatio(root: YamlNode, path: seq[string]): Result[Ratio, string] =
+func reqRatio(node: YamlNode, path: seq[string]): Result[Ratio, string] =
   ok(Ratio(
-    num: ? reqUInt32(root, path & "numerator"),
-    den: ? reqUInt32(root, path & "denominator")))
+    num: ? reqUInt32(node, path & "numerator"),
+    den: ? reqUInt32(node, path & "denominator")))
 
 func reqServiceParams(
-    root: YamlNode, path: seq[string]
+    record: YamlNode, path: seq[string]
 ): Result[array[ServiceType, uint32], string] =
-  let node = yamlGetPathNode(root, path).valueOr:
+  let node = yamlGetPathNode(record, path).valueOr:
     return err("deployment-settings: missing " & path.join("."))
   if node.kind != ySequence or node.len != ServiceType.enumLen:
     return err(
@@ -65,13 +55,14 @@ func reqServiceParams(
       return err(error & " in " & path.join(".") & "[" & $ord(t) & "]")
   ok(serviceParams)
 
-func reqRecord(root: YamlNode, path: seq[string]): Result[EraParameters, string] =
+func reqRecord(record: YamlNode): Result[EraParameters, string] =
+  ## The record of the `!V1` node `record`. Error paths start at `record`.
   let
-    common = path & "blend" & "common"
-    core = path & "blend" & "core"
+    common = @["blend", "common"]
+    core = @["blend", "core"]
     cover = core & "scheduler" & "cover"
     delayer = core & "scheduler" & "delayer"
-    c = path & "cryptarchia"
+    c = @["cryptarchia"]
     epochConfig = c & "epoch_config"
     blendPow = c & "pow_config" & "blend"
     rewardPow = c & "pow_config" & "reward"
@@ -83,93 +74,93 @@ func reqRecord(root: YamlNode, path: seq[string]): Result[EraParameters, string]
   ok(EraParameters(
     version: 1,
     blend: BlendParameters(
-      numBlendLayers: ? reqUInt64(root, common & "num_blend_layers"),
-      minimumNetworkSize: ? reqUInt64(root, common & "minimum_network_size"),
+      numBlendLayers: ? reqUInt64(record, common & "num_blend_layers"),
+      minimumNetworkSize: ? reqUInt64(record, common & "minimum_network_size"),
       networkAbsorptionInRounds:
-        ? reqUInt64(root, common & "network_absorption_in_rounds"),
+        ? reqUInt64(record, common & "network_absorption_in_rounds"),
       dataReplicationFactor:
-        ? reqUInt64(root, common & "data_replication_factor"),
+        ? reqUInt64(record, common & "data_replication_factor"),
       messageFrequencyPerRound:
-        ? reqRatio(root, cover & "message_frequency_per_round"),
-      replicationFactor: ? reqUInt64(root, cover & "replication_factor"),
+        ? reqRatio(record, cover & "message_frequency_per_round"),
+      replicationFactor: ? reqUInt64(record, cover & "replication_factor"),
       maximumReleaseDelayInRounds:
-        ? reqUInt64(root, delayer & "maximum_release_delay_in_rounds"),
-      targetPeeringDegree: ? reqUInt32(root, core & "target_peering_degree"),
+        ? reqUInt64(record, delayer & "maximum_release_delay_in_rounds"),
+      targetPeeringDegree: ? reqUInt32(record, core & "target_peering_degree"),
       verificationRatePerSecond:
-        ? reqUInt32(root, core & "verification_rate_per_second"),
+        ? reqUInt32(record, core & "verification_rate_per_second"),
       edgeNodeSendDeadlineInRounds:
-        ? reqUInt64(root, core & "edge_node_send_deadline_in_rounds"),
+        ? reqUInt64(record, core & "edge_node_send_deadline_in_rounds"),
       coreHandshakeDeadlineInRounds:
-        ? reqUInt128(root, core & "core_handshake_deadline_in_rounds"),
+        ? reqUInt128(record, core & "core_handshake_deadline_in_rounds"),
       expectedDeliveriesPerObservationWindow:
-        ? reqUInt64(root, core & "expected_deliveries_per_observation_window"),
+        ? reqUInt64(record, core & "expected_deliveries_per_observation_window"),
       activityThresholdSensitivity:
-        ? reqUInt64(root, core & "activity_threshold_sensitivity")),
+        ? reqUInt64(record, core & "activity_threshold_sensitivity")),
     cryptarchia: CryptarchiaParameters(
       epochConfig: [
-        ? reqUInt(root, epochConfig & "epoch_stake_distribution_stabilization", uint8),
-        ? reqUInt(root, epochConfig & "epoch_period_nonce_buffer", uint8),
-        ? reqUInt(root, epochConfig & "epoch_period_nonce_stabilization", uint8)],
-      securityParam: ? reqUInt32(root, c & "security_param"),
-      slotActivationCoeff: ? reqRatio(root, c & "slot_activation_coeff"),
-      learningRate: ? reqRatio(root, c & "learning_rate"),
+        ? reqUInt(record, epochConfig & "epoch_stake_distribution_stabilization", uint8),
+        ? reqUInt(record, epochConfig & "epoch_period_nonce_buffer", uint8),
+        ? reqUInt(record, epochConfig & "epoch_period_nonce_stabilization", uint8)],
+      securityParam: ? reqUInt32(record, c & "security_param"),
+      slotActivationCoeff: ? reqRatio(record, c & "slot_activation_coeff"),
+      learningRate: ? reqRatio(record, c & "learning_rate"),
       uncleReferenceWindowInBlock:
-        ? reqUInt32(root, c & "uncle_reference_window_in_block"),
-      maxUncles: ? reqUInt(root, c & "max_uncles", uint8),
-      maxTransactions: ? reqUInt(root, c & "max_transactions", uint16),
-      maxTransactionsSize: ? reqUInt32(root, c & "max_transactions_size"),
-      serviceParams: ? reqServiceParams(root, sdp & "service_params"),
-      minStake: ? reqUInt64(root, sdp & "min_stake" & "threshold"),
-      baseDifficulty: ? reqUInt32(root, blendPow & "base_difficulty"),
+        ? reqUInt32(record, c & "uncle_reference_window_in_block"),
+      maxUncles: ? reqUInt(record, c & "max_uncles", uint8),
+      maxTransactions: ? reqUInt(record, c & "max_transactions", uint16),
+      maxTransactionsSize: ? reqUInt32(record, c & "max_transactions_size"),
+      serviceParams: ? reqServiceParams(record, sdp & "service_params"),
+      minStake: ? reqUInt64(record, sdp & "min_stake" & "threshold"),
+      baseDifficulty: ? reqUInt32(record, blendPow & "base_difficulty"),
       targetTransactionsPerBlock:
-        ? reqUInt64(root, blendPow & "target_transactions_per_block"),
-      maxStep: ? reqUInt64(root, blendPow & "max_step"),
-      dampingNum: ? reqUInt32(root, blendPow & "damping_num"),
-      dampingDenOffset: ? reqUInt32(root, blendPow & "damping_den_offset"),
-      minimumDifficulty: ? reqUInt32(root, rewardPow & "minimum_difficulty"),
-      emaSmoothingFactor: ? reqUInt64(root, rewardPow & "ema_smoothing_factor"),
+        ? reqUInt64(record, blendPow & "target_transactions_per_block"),
+      maxStep: ? reqUInt64(record, blendPow & "max_step"),
+      dampingNum: ? reqUInt32(record, blendPow & "damping_num"),
+      dampingDenOffset: ? reqUInt32(record, blendPow & "damping_den_offset"),
+      minimumDifficulty: ? reqUInt32(record, rewardPow & "minimum_difficulty"),
+      emaSmoothingFactor: ? reqUInt64(record, rewardPow & "ema_smoothing_factor"),
       emaSmoothingPrecision:
-        ? reqUInt64(root, rewardPow & "ema_smoothing_precision"),
+        ? reqUInt64(record, rewardPow & "ema_smoothing_precision"),
       targetClaimsPerBlock:
-        ? reqUInt64(root, rewardPow & "target_claims_per_block"),
-      rateNum: ? reqUInt64(root, rewardPow & "rate_num"),
-      rateDen: ? reqUInt64(root, rewardPow & "rate_den"),
-      powShare: ? reqUInt64(root, rewardPow & "pow_share"),
-      shareDen: ? reqUInt64(root, rewardPow & "share_den"),
-      slotWindow: ? reqUInt64(root, rewardPow & "slot_window")),
+        ? reqUInt64(record, rewardPow & "target_claims_per_block"),
+      rateNum: ? reqUInt64(record, rewardPow & "rate_num"),
+      rateDen: ? reqUInt64(record, rewardPow & "rate_den"),
+      powShare: ? reqUInt64(record, rewardPow & "pow_share"),
+      shareDen: ? reqUInt64(record, rewardPow & "share_den"),
+      slotWindow: ? reqUInt64(record, rewardPow & "slot_window")),
     executionMarket: ExecutionMarketParameters(
-      maxGasPerBlock: ? reqUInt64(root, execution & "max_gas_per_block"),
-      feeAdjustmentRate: ? reqRatio(root, execution & "fee_adjustment_rate"),
-      emaSmoothingFactor: ? reqRatio(root, execution & "ema_smoothing_factor")),
+      maxGasPerBlock: ? reqUInt64(record, execution & "max_gas_per_block"),
+      feeAdjustmentRate: ? reqRatio(record, execution & "fee_adjustment_rate"),
+      emaSmoothingFactor: ? reqRatio(record, execution & "ema_smoothing_factor")),
     storageMarket: StorageMarketParameters(
-      maxAdjustmentFactor: ? reqRatio(root, storage & "max_adjustment_factor"),
-      emaSmoothingFactor: ? reqRatio(root, storage & "ema_smoothing_factor")),
+      maxAdjustmentFactor: ? reqRatio(record, storage & "max_adjustment_factor"),
+      emaSmoothingFactor: ? reqRatio(record, storage & "ema_smoothing_factor")),
     blockRewards: BlockRewardsParameters(
-      stakeTarget: ? reqUInt64(root, rewards & "stake_target"),
-      emissionFactorScale: ? reqUInt64(root, rewards & "emission_factor_scale"),
-      feeAverageNumerator: ? reqUInt64(root, rewards & "fee_average_numerator"),
-      maxEmissionPerBlock: ? reqRatio(root, rewards & "max_emission_per_block"),
-      blendShare: ? reqRatio(root, rewards & "blend_share")),
+      stakeTarget: ? reqUInt64(record, rewards & "stake_target"),
+      emissionFactorScale: ? reqUInt64(record, rewards & "emission_factor_scale"),
+      feeAverageNumerator: ? reqUInt64(record, rewards & "fee_average_numerator"),
+      maxEmissionPerBlock: ? reqRatio(record, rewards & "max_emission_per_block"),
+      blendShare: ? reqRatio(record, rewards & "blend_share")),
     gasProfile: GasProfile(
-      transfer: ? reqUInt64(root, gas & "transfer"),
-      channelConfig: ? reqUInt64(root, gas & "channel_config"),
-      channelInscribe: ? reqUInt64(root, gas & "channel_inscribe"),
-      channelDeposit: ? reqUInt64(root, gas & "channel_deposit"),
-      channelWithdraw: ? reqUInt64(root, gas & "channel_withdraw"),
-      channelTransfer: ? reqUInt64(root, gas & "channel_transfer"),
-      sdpDeclare: ? reqUInt64(root, gas & "sdp_declare"),
-      sdpWithdraw: ? reqUInt64(root, gas & "sdp_withdraw"),
-      sdpActive: ? reqUInt64(root, gas & "sdp_active"),
-      leaderClaim: ? reqUInt64(root, gas & "leader_claim"),
-      claimPowReward: ? reqUInt64(root, gas & "claim_pow_reward")),
+      transfer: ? reqUInt64(record, gas & "transfer"),
+      channelConfig: ? reqUInt64(record, gas & "channel_config"),
+      channelInscribe: ? reqUInt64(record, gas & "channel_inscribe"),
+      channelDeposit: ? reqUInt64(record, gas & "channel_deposit"),
+      channelWithdraw: ? reqUInt64(record, gas & "channel_withdraw"),
+      channelTransfer: ? reqUInt64(record, gas & "channel_transfer"),
+      sdpDeclare: ? reqUInt64(record, gas & "sdp_declare"),
+      sdpWithdraw: ? reqUInt64(record, gas & "sdp_withdraw"),
+      sdpActive: ? reqUInt64(record, gas & "sdp_active"),
+      leaderClaim: ? reqUInt64(record, gas & "leader_claim"),
+      claimPowReward: ? reqUInt64(record, gas & "claim_pow_reward")),
     time: TimeParameters(
       slotDurationInSeconds:
-        ? reqUInt64(root, path & "time" & "slot_duration_in_seconds")),
+        ? reqUInt64(record, ["time", "slot_duration_in_seconds"])),
     mempool: MempoolParameters(
       transactionTtlInSeconds:
-        ? reqUInt64(root, path & "mempool" & "transaction_ttl_in_seconds"),
+        ? reqUInt64(record, ["mempool", "transaction_ttl_in_seconds"]),
       retirementGraceInSeconds:
-        ? reqUInt64(root, path & "mempool" & "retirement_grace_in_seconds"))))
+        ? reqUInt64(record, ["mempool", "retirement_grace_in_seconds"]))))
 
 func parseEraSchedule*(root: YamlNode): Result[seq[EraEntry], string] =
   ## The entries of the `eras` mapping of `root`, sorted by first epoch.
@@ -184,6 +175,10 @@ func parseEraSchedule*(root: YamlNode): Result[seq[EraEntry], string] =
     let path = @["eras", key.content]
     if $value.tag != "!V1":
       return err("deployment-settings: expected tag !V1 at " & path.join("."))
+    # `parseBiggestUInt` also accepts a leading `+` and `_` between digits.
+    if key.content.len == 0 or not key.content.allCharsInSet(Digits):
+      return err(
+        "deployment-settings: expected an epoch number at " & path.join("."))
     let epoch =
       try:
         parseBiggestUInt(key.content)
@@ -192,7 +187,8 @@ func parseEraSchedule*(root: YamlNode): Result[seq[EraEntry], string] =
           "deployment-settings: expected an epoch number at " & path.join("."))
     if epoch > uint64(high(EpochNumber)):
       return err("deployment-settings: " & path.join(".") & " exceeds 32 bits")
-    let record = ? reqRecord(root, path)
+    let record = reqRecord(value).valueOr:
+      return err(error & " (in " & path.join(".") & ")")
     entries.add((EpochNumber(epoch), record))
   entries.sort(func(a, b: EraEntry): int = cmp(a.firstEpoch, b.firstEpoch))
   ok(entries)

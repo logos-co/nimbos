@@ -12,15 +12,16 @@
 
 import
   intops,
+  nimcrypto/blake2,
   results,
   stew/endians2,
-  ../crypto/hashing,
   ../mantle/primitives,
   ./parameters
 
+from ../crypto/types import Hash32
 from ../types import BlockId
 
-export parameters, hashing, BlockId
+export parameters, Hash32, BlockId
 
 type
   Era = object
@@ -73,21 +74,29 @@ template last_era_from(s: EraSchedule, start: untyped, x: untyped): int =
     dec n
   n
 
+template taggedHash(tag: static string, ctx, body: untyped): Hash32 =
+  # BLAKE2b-256 of `tag` and the parts that `body` gives to `ctx.update`. The
+  # parts go to the hash one by one, with no copy into one buffer.
+  block:
+    var ctx {.noinit.}: Blake2bContext[256]
+    ctx.init()
+    ctx.update(tag.toOpenArrayByte(0, tag.high))
+    body
+    ctx.finish().data
+
 func era_digest*(firstEpoch: EpochNumber, encodedRecord: openArray[byte]): Hash32 =
   ## The era digest of an era from its first epoch and its encoded record.
   # https://github.com/logos-co/logos-lips/blob/a35a3dca7bf1c7f134e3bbc8d2d057965c4bdb3d/docs/blockchain/raw/bedrock-eras.md#fork-digest
-  var preimage = newSeqOfCap[byte](sizeof(EpochNumber) + encodedRecord.len)
-  preimage.add(firstEpoch.toBytesLE)
-  preimage.add(encodedRecord)
-  blake2b256Hash(EraDigestTag, preimage)
+  taggedHash(EraDigestTag, ctx):
+    ctx.update(firstEpoch.toBytesLE)
+    ctx.update(encodedRecord)
 
 func fork_digest*(genesisId: BlockId, eraDigests: openArray[Hash32]): Hash32 =
   ## The fork digest of the last era of `eraDigests`.
-  var preimage = newSeqOfCap[byte](sizeof(BlockId) * (1 + eraDigests.len))
-  preimage.add(genesisId)
-  for eraDigest in eraDigests:
-    preimage.add(eraDigest)
-  blake2b256Hash(ForkDigestTag, preimage)
+  taggedHash(ForkDigestTag, ctx):
+    ctx.update(genesisId)
+    for eraDigest in eraDigests:
+      ctx.update(eraDigest)
 
 func init*(
     T: type EraSchedule,
@@ -95,6 +104,8 @@ func init*(
     genesisId: BlockId,
     startTime: uint64): Result[EraSchedule, ScheduleError] =
   ## Builds the schedule of `entries`, each a first epoch and its record.
+  # Not checked here: the rules between eras, the uncle window bound and an
+  # era that is longer than the transition period into it.
   if entries.len == 0:
     return err(ScheduleError(kind: ScheduleErrorKind.NoEras))
   if entries[0].firstEpoch != 0:
@@ -112,19 +123,15 @@ func init*(
     eras = newSeqOfCap[Era](entries.len)
     eraDigests = newSeqOfCap[Hash32](entries.len)
   for n in 0 ..< entries.len:
-    template firstEpoch: EpochNumber = entries[n].firstEpoch
-    template record: EraParameters = entries[n].parameters
-    template c: CryptarchiaParameters = record.cryptarchia
+    template entry: EraEntry = entries[n]
+    template c: CryptarchiaParameters = entry.parameters.cryptarchia
     template f: Ratio = c.slotActivationCoeff
     let
       overflow = ScheduleError(kind: ScheduleErrorKind.BoundaryOverflow, era: n)
-      # `k × f.den` fits `uint64`, but the phase sum times `⌊k/f⌋` can wrap:
-      # `validate` puts no lower bound on `f`.
-      epochLength = checkedMulAdd(
-          0,
-          uint64(c.epochConfig[0]) + c.epochConfig[1] + c.epochConfig[2],
-          uint64(c.securityParam) * f.den div f.num).valueOr:
-        return err(overflow)
+      # `validate` makes sure that this product fits `uint64`.
+      epochLength =
+        (uint64(c.epochConfig[0]) + c.epochConfig[1] + c.epochConfig[2]) *
+        (uint64(c.securityParam) * f.den div f.num)
       (firstSlot, eraStart) =
         if n == 0:
           (0'u64, startTime)
@@ -132,7 +139,7 @@ func init*(
           template previous: Era = eras[n - 1]
           let
             slot = checkedMulAdd(
-                previous.firstSlot, firstEpoch - previous.firstEpoch,
+                previous.firstSlot, entry.firstEpoch - previous.firstEpoch,
                 previous.epochLength).valueOr:
               return err(overflow)
             time = checkedMulAdd(
@@ -140,12 +147,12 @@ func init*(
                 previous.slotLength).valueOr:
               return err(overflow)
           (slot, time)
-    eraDigests.add(era_digest(firstEpoch, record.encode))
+    eraDigests.add(era_digest(entry.firstEpoch, entry.parameters.encode))
     eras.add(Era(
-      firstEpoch: firstEpoch,
-      version: record.version,
+      firstEpoch: entry.firstEpoch,
+      version: entry.parameters.version,
       epochLength: epochLength,
-      slotLength: record.time.slotDurationInSeconds,
+      slotLength: entry.parameters.time.slotDurationInSeconds,
       firstSlot: firstSlot,
       startTime: eraStart,
       forkDigest: fork_digest(genesisId, eraDigests)))

@@ -45,11 +45,12 @@ eras:
       slot_duration_in_seconds: 1
 """
     check parseText(text).error.contains(
-      "eras.0.blend.common.num_blend_layers")
+      "blend.common.num_blend_layers (in eras.0)")
 
   test "parseEraSchedule rejects 300 for a uint8 field":
     let text = fixtureText.replace("max_uncles: 24", "max_uncles: 300")
-    check parseText(text).error.contains("eras.0.cryptarchia.max_uncles")
+    check parseText(text).error.contains(
+      "cryptarchia.max_uncles exceeds 8 bits: 300 (in eras.0)")
 
   test "parseEraSchedule rejects a record without the !V1 tag":
     let text = fixtureText.replace("0: !V1", "0:")
@@ -59,6 +60,32 @@ eras:
     const entry = "          - inactivity_period: 20\n"
     let text = fixtureText.replace(entry, entry & entry)
     check parseText(text).error.contains(
-      "eras.0.cryptarchia.sdp_config.service_params")
+      "cryptarchia.sdp_config.service_params (in eras.0)")
+
+  test "parseEraSchedule rejects 2^128 for a UInt128 field":
+    let text = fixtureText.replace(
+      "core_handshake_deadline_in_rounds: 10",
+      "core_handshake_deadline_in_rounds: 340282366920938463463374607431768211456")
+    check parseText(text).error.contains(
+      "below 2^128 at blend.core.core_handshake_deadline_in_rounds")
+
+  test "parseEraSchedule rejects an epoch key that is not decimal digits":
+    let text = fixtureText.replace("0: !V1", "+0: !V1")
+    check parseText(text).error.contains("expected an epoch number at eras.+0")
+
+  test "parseEraSchedule rejects an epoch key past 32 bits":
+    let text = fixtureText.replace("0: !V1", "4294967296: !V1")
+    check parseText(text).error.contains("eras.4294967296 exceeds 32 bits")
+
+  # Fails when the entries keep the order of the file.
+  test "parseEraSchedule sorts the entries by first epoch":
+    let
+      era0 = fixtureText.substr(fixtureText.find("  0: !V1"))
+      text = "eras:\n" & era0.replace("  0: !V1", "  5: !V1") & era0
+      entries = parseText(text).get
+    check:
+      entries.len == 2
+      entries[0].firstEpoch == 0
+      entries[1].firstEpoch == 5
 
 {.pop.}

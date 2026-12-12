@@ -12,6 +12,7 @@
 
 import
   std/sequtils,
+  intops,
   results,
   stew/endians2,
   stint,
@@ -19,13 +20,13 @@ import
 
 export stint, primitives
 
-# Temporary: two ratio types exist until #315 moves the users of
-# `NonNegativeRatio` to this type and deletes `NonNegativeRatio`.
-type Ratio* = object
-  ## A fraction `num / den`. The era record encodes it as two `uint32`, not reduced.
-  num*, den*: uint32
-
 type
+  # Temporary: two ratio types exist until #315 moves the users of
+  # `NonNegativeRatio` to this type and deletes `NonNegativeRatio`.
+  Ratio* = object
+    ## A fraction `num / den`. The era record encodes it as two `uint32`, not reduced.
+    num*, den*: uint32
+
   BlendParameters* = object
     numBlendLayers*: uint64
     minimumNetworkSize*: uint64
@@ -125,6 +126,7 @@ type
     InvalidLearningRate
     ZeroActivationOrSlotLength
     ZeroEpochPhase
+    EpochLengthOverflow
     ActivationCoeffOutOfRange
     ZeroGenerationWindow
     ZeroMaxTransactions
@@ -149,7 +151,12 @@ func put(o: var seq[byte], serviceParams: array[ServiceType, uint32]) =
   for inactivityPeriod in serviceParams:
     o.put(inactivityPeriod)
 
-func put[T: object](o: var seq[byte], x: T) =
+func put(
+    o: var seq[byte],
+    x: EraParameters | BlendParameters | CryptarchiaParameters |
+       ExecutionMarketParameters | StorageMarketParameters |
+       BlockRewardsParameters | GasProfile | TimeParameters |
+       MempoolParameters | Ratio) =
   # The fields of each record type are declared in the order of the spec
   # table, so the declaration order is the encoding order.
   for v in x.fields:
@@ -166,7 +173,7 @@ func isProperFraction(r: Ratio): bool =
   r.num > 0 and r.num < r.den
 
 func validate*(p: EraParameters): Result[void, ParameterError] =
-  ## Ok when the record meets every rule of the spec for one era.
+  ## Ok when the record meets the rules of the spec for one era.
   # https://github.com/logos-co/logos-lips/blob/a35a3dca7bf1c7f134e3bbc8d2d057965c4bdb3d/docs/blockchain/raw/bedrock-eras.md#era-parameters
   template c: CryptarchiaParameters = p.cryptarchia
   template f: Ratio = c.slotActivationCoeff
@@ -202,6 +209,15 @@ func validate*(p: EraParameters): Result[void, ParameterError] =
   # "each entry of `epoch_config` is at least 1".
   if c.epochConfig.anyIt(it == 0):
     return err(ParameterError.ZeroEpochPhase)
+
+  # "the sum of the entries of `epoch_config` times ⌊k/f⌋ is below 2^64", from
+  # lips PR #529 (not merged): https://github.com/logos-co/logos-lips/pull/529
+  # Without the lower bound on `f`, this product can wrap `uint64`.
+  let epochLength = wideningMul(
+    uint64(c.epochConfig[0]) + c.epochConfig[1] + c.epochConfig[2],
+    uint64(c.securityParam) * f.den div f.num)
+  if epochLength.hi != 0:
+    return err(ParameterError.EpochLengthOverflow)
 
   # "`slot_activation_coeff` is below 1". lips PR #529 (not merged) drops the
   # lower bound 1/PRECISION: https://github.com/logos-co/logos-lips/pull/529

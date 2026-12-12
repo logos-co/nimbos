@@ -62,14 +62,8 @@ suite "core/era/schedule":
         [(0'u32, longEpochs), (4_294_967_295'u32, validRecord)], genesisId, 0).error ==
       ScheduleError(kind: ScheduleErrorKind.BoundaryOverflow, era: 1)
 
-  test "init rejects an epoch length past uint64":
-    # 4 × (2^31 × 2^31 div 1) = 2^64.
-    let longEpochs = timedRecord(
-      [1'u8, 1, 2], 1'u32 shl 31, Ratio(num: 1, den: 1'u32 shl 31), 1)
-    check EraSchedule.init([(0'u32, longEpochs)], genesisId, 0).error ==
-      ScheduleError(kind: ScheduleErrorKind.BoundaryOverflow, era: 0)
-
-  # Fails on a wrong tag, width or order.
+  # Fails on a wrong tag, width or order. The vectors come from the fork
+  # digest formula of Bedrock Eras, run in Python with `hashlib.blake2b`.
   test "era_digest and fork_digest match the known digest vectors":
     let
       e0 = era_digest(0, [0x11'u8, 0x11, 0x11, 0x11])
