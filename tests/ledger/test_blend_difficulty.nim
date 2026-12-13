@@ -111,7 +111,7 @@ suite "ledger/blend_difficulty — load tracking":
     check d.currentEpoch == EpochLoad(blocks: 2, txs: high(uint64))
 
 suite "ledger/blend_difficulty — epoch timing":
-  # testSchedule: 100-slot epochs.
+  # testEras: 100-slot epochs.
   let base = BlendDifficultyBaseFr
 
   proc genesisTracker(): EpochTracker =

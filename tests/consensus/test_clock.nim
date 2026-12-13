@@ -21,53 +21,28 @@ suite "consensus/clock":
       slotsForBlocks(30, Ratio(num: 1, den: 20)) == 600 # devnet
       slotsForBlocks(30, Ratio(num: 1, den: 10)) == 300 # standalone
 
-  test "epoch length is 10⌊k/f⌋":
-    check testSchedule.epochLength == 100
-
-  test "nonce contribution period is 6⌊k/f⌋":
-    check testSchedule.nonceContributionPeriod == 60
+  test "nonce contribution period is the first two phases":
+    check testEras().epochSchedule(0).nonceContributionPeriod == 60
 
   test "snapshot slots for epochs 1 and 2":
+    let eras = testEras()
     check:
-      stakeDistributionSnapshot(1, testSchedule) == 0
-      stakeDistributionSnapshot(2, testSchedule) == 100
-      nonceSnapshot(1, testSchedule) == 60
-      nonceSnapshot(2, testSchedule) == 160
+      eras.stakeDistributionSnapshot(1) == 0
+      eras.stakeDistributionSnapshot(2) == 100
+      eras.nonceSnapshot(1) == 60
+      eras.nonceSnapshot(2) == 160
 
-  test "slot to epoch round-trips across boundaries":
+  # Fails when the phases do not come from the era of the previous epoch.
+  test "the nonce snapshot uses the phases of the era of the previous epoch":
+    let eras = twoEras()
     check:
-      slotToEpoch(0, testSchedule) == Opt.some(EpochNumber(0))
-      slotToEpoch(99, testSchedule) == Opt.some(EpochNumber(0))
-      slotToEpoch(100, testSchedule) == Opt.some(EpochNumber(1))
-      epochStartSlot(0, testSchedule) == 0
-      epochStartSlot(1, testSchedule) == 100
-      slotToEpoch(epochStartSlot(7, testSchedule), testSchedule) ==
-        Opt.some(EpochNumber(7))
-      slotToEpoch(epochStartSlot(7, testSchedule) - 1, testSchedule) ==
-        Opt.some(EpochNumber(6))
+      eras.nonceSnapshot(2) == 160 # epoch 1 is in era 0: phases 3/3/4
+      eras.nonceSnapshot(3) == 220 # epoch 2 is in era 1: phases 1/1/8
 
-  test "slot past the epoch range has no epoch":
-    const oneSlotEpochs = EpochSchedule(
-      basePeriodLength: 1, stakeDistributionStabilization: 1,
-      nonceBuffer: 0, nonceStabilization: 0)
-    check:
-      slotToEpoch(uint64(high(EpochNumber)), oneSlotEpochs) ==
-        Opt.some(high(EpochNumber))
-      slotToEpoch(uint64(high(EpochNumber)) + 1, oneSlotEpochs).isNone
-
-  test "wallclock slot from genesis time":
-    check:
-      wallclockSlot(1000, 1000, 1) == 0
-      wallclockSlot(1005, 1000, 1) == 5
-      wallclockSlot(999, 1000, 1) == 0 # pre-genesis clamps to slot 0
-      wallclockSlot(1011, 1000, 2) == 5
-
-  test "stake-distribution snapshot at epoch 0 violates the precondition":
+  test "snapshots at epoch 0 violate the precondition":
     expect AssertionDefect:
-      discard stakeDistributionSnapshot(0, testSchedule)
-
-  test "nonce snapshot at epoch 0 violates the precondition":
+      discard testEras().stakeDistributionSnapshot(0)
     expect AssertionDefect:
-      discard nonceSnapshot(0, testSchedule)
+      discard testEras().nonceSnapshot(0)
 
 {.pop.}

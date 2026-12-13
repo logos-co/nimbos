@@ -158,7 +158,7 @@ func getParametersAt*(
 
 func notWithdrawnAt(info: DeclarationInfo, epoch: EpochNumber): bool =
   ## Whether no scheduled withdrawal has taken effect by ``epoch``.
-  # `slotToEpoch` reaches `high(EpochNumber)`, so that value cannot stand in
+  # `epoch_of_slot` reaches `high(EpochNumber)`, so that value cannot stand in
   # for "no withdrawal".
   let withdrawAt = info.withdrawAt.valueOr:
     return true

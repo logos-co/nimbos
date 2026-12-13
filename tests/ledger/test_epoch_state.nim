@@ -55,9 +55,9 @@ suite "ledger/epoch_state":
       "supported f")
     state.epoch = 2
     let
-      chasedEarly = state.updateFromLedger(fe(11), fe(22), 99, testSchedule)
-      chasedMid = state.updateFromLedger(fe(11), fe(22), 159, testSchedule)
-      frozen = state.updateFromLedger(fe(11), fe(22), 160, testSchedule)
+      chasedEarly = state.updateFromLedger(fe(11), fe(22), 99, testLedgerConfig.eras)
+      chasedMid = state.updateFromLedger(fe(11), fe(22), 159, testLedgerConfig.eras)
+      frozen = state.updateFromLedger(fe(11), fe(22), 160, testLedgerConfig.eras)
     check:
       chasedEarly.nonce == fe(11) # before both snapshots: chase both
       chasedEarly.agedUtxoRoot == fe(22)
@@ -69,7 +69,8 @@ suite "ledger/epoch_state":
   test "epoch 1 aged root never chases (snapshot is slot 0)":
     let state = genesisEpochState(1, fe(1), fe(9), 1000, mainnetF).expect(
       "supported f")
-    let updated = state.updateFromLedger(fe(11), fe(22), 5, testSchedule)
+    let updated = state.updateFromLedger(
+      fe(11), fe(22), 5, testLedgerConfig.eras)
     check:
       updated.agedUtxoRoot == fe(9) # genesis root stays
       updated.nonce == fe(11) # nonce chases until slot 60

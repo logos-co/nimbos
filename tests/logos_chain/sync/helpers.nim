@@ -8,7 +8,7 @@
 {.push raises: [], gcsafe.}
 
 import
-  std/[sequtils, times],
+  std/sequtils,
   bincode,
   libp2p/switch,
   stew/byteutils as byteutils,
@@ -27,12 +27,11 @@ proc initTestChain*(
     genesis: ValidBlock,
     securityParam: uint64 = DefaultSecurityParam,
     densitySlotWindow: uint64 = 100'u64,
-    genesisTime: uint64 = uint64(max(getTime().toUnix() - 500, 0'i64)),
     verifier: LeaderProofVerifier = mockVerifyLeaderProof,
     uncleWindowSlots: uint64 = testLedgerConfig.uncleWindowSlots,
 ): Chain =
   ## Chain over the genesis block's ledger state (epochs seeded under
-  ## `testLedgerConfig`).
+  ## `testLedgerConfig`). The wallclock is at slot 500.
   # Only the uncle window varies. The genesis state does not depend on it,
   # so the cached genesis state stays valid.
   var config = testLedgerConfig
@@ -51,9 +50,10 @@ proc initTestChain*(
   Chain.init(
     genesis,
     Ledger[BlockId].init(gid, state, config, verifier),
-    SlotConfig(genesisTime: genesisTime, slotDurationSeconds: 1),
     densitySlotWindow = densitySlotWindow,
-    securityParam = securityParam)
+    securityParam = securityParam,
+    # The test schedule starts at time 0, and a slot is 1 second.
+    wallclock = proc(): WallclockSeconds = 500)
 
 proc startTestProcessor(chain: Chain): BlockProcessor =
   let bp = BlockProcessor.new(chain)

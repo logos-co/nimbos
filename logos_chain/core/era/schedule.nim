@@ -103,8 +103,11 @@ func init*(
     genesisId: BlockId,
     startTime: uint64): Result[EraSchedule, ScheduleError] =
   ## Builds the schedule of `entries`, each a first epoch and its record.
-  # Not checked here: the rules between eras, the uncle window bound and an
-  # era that is longer than the transition period into it.
+  # Not checked here: the rules between eras, the uncle window bound, an era
+  # that is longer than the transition period into it, and the three size
+  # rules. The size rules are: the largest proposal is at most 65,535 bytes,
+  # a reward claim fits the largest proposal and `max_transactions_size`,
+  # and the largest block fits a sync message of at most 16 MiB.
   if entries.len == 0:
     return err(ScheduleError(kind: ScheduleErrorKind.NoEras))
   if entries[0].firstEpoch != 0:
@@ -163,7 +166,7 @@ func len*(s: EraSchedule): int =
 func fork_digest*(s: EraSchedule, n: int): Hash32 =
   s.eras[n].forkDigest
 
-func parameters*(s: EraSchedule, n: int): EraParameters =
+func parameters*(s: EraSchedule, n: int): lent EraParameters =
   ## The parameter record of era `n`.
   s.eras[n].parameters
 
@@ -184,6 +187,9 @@ func start_time_of_era*(s: EraSchedule, n: int): uint64 =
 func era_of_slot*(s: EraSchedule, slot: SlotNumber): int =
   s.last_era_from(firstSlot, slot)
 
+func era_of_epoch*(s: EraSchedule, epoch: EpochNumber): int =
+  s.last_era_from(firstEpoch, epoch)
+
 func epoch_of_slot*(s: EraSchedule, slot: SlotNumber): Opt[EpochNumber] =
   ## None when the epoch does not fit `EpochNumber`.
   let n = s.era_of_slot(slot)
@@ -195,7 +201,7 @@ func epoch_of_slot*(s: EraSchedule, slot: SlotNumber): Opt[EpochNumber] =
 
 func first_slot_of_epoch*(s: EraSchedule, epoch: EpochNumber): Opt[SlotNumber] =
   ## None when the slot does not fit `SlotNumber`.
-  let n = s.last_era_from(firstEpoch, epoch)
+  let n = s.era_of_epoch(epoch)
   template era: Era = s.eras[n]
   checkedMulAdd(era.firstSlot, epoch - era.firstEpoch, era.epochLength)
 

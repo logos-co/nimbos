@@ -33,7 +33,7 @@ type
     consensus*: ConsensusState
     ledger*: Ledger[BlockId]
     mempool*: Mempool
-    slotConfig*: SlotConfig
+    wallclock*: WallclockFn ## the time that gives the wallclock slot
     orphanPool*: OrphanPool
 
   BlockApplyErrorKind* {.pure.} = enum
@@ -93,11 +93,6 @@ func ledgerConfig*(settings: DeploymentSettings): LedgerConfig =
     expectedBlocksPerEpoch = settings.eras.expectedBlocksPerEpoch(0)
   LedgerConfig(
     eras: settings.eras,
-    epochSchedule: EpochSchedule(
-      basePeriodLength: slotsForBlocks(uint64(c.securityParam), f),
-      stakeDistributionStabilization: uint64(c.epochConfig[0]),
-      nonceBuffer: uint64(c.epochConfig[1]),
-      nonceStabilization: uint64(c.epochConfig[2])),
     slotActivationCoeff: f,
     learningRate: c.learningRate,
     faucetPk: Opt.some(settings.genesisState.faucetZkPublicKey),
@@ -121,9 +116,9 @@ func init*(
     T: type Chain,
     genesisBlock: ValidBlock,
     ledger: Ledger[BlockId],
-    slotConfig: SlotConfig,
     densitySlotWindow: uint64,
     securityParam: uint64 = DefaultSecurityParam,
+    wallclock: WallclockFn = nowWallclockSeconds,
 ): T =
   let secParam = max(securityParam, DefaultSecurityParam)
   T(
@@ -137,7 +132,7 @@ func init*(
     ),
     ledger: ledger,
     mempool: Mempool.init(maxMempoolCapacity(secParam)),
-    slotConfig: slotConfig,
+    wallclock: wallclock,
     orphanPool: OrphanPool(),
   )
 
@@ -160,7 +155,7 @@ proc init*(
     cfg = ledgerConfig(settings)
     record = settings.eras.parameters(0)
     sdp = SdpRegistry.init(
-      record, blendRewardsParams(record, cfg.epochSchedule.epochLength))
+      record, blendRewardsParams(record, settings.eras.epoch_length(0)))
     genesisState = LedgerState.fromGenesis(
         validGenesisTx, blockId(genesisBlock.header), param.epochNonce, sdp,
         cfg).valueOr:
@@ -170,15 +165,13 @@ proc init*(
     Ledger[BlockId].init(
       blockId(genesisBlock.header), genesisState, cfg, leaderProofVerifier,
       poqVerifier),
-    SlotConfig(
-      genesisTime: param.genesisTime,
-      slotDurationSeconds: record.time.slotDurationInSeconds),
     securityParam = uint64(record.cryptarchia.securityParam),
-    densitySlotWindow = cfg.epochSchedule.basePeriodLength div 4))
+    densitySlotWindow =
+      record.cryptarchia.epochSchedule.basePeriodLength div 4))
 
 proc currentWallclockSlot*(chain: Chain): SlotNumber =
-  ## Slot containing the current system time.
-  wallclockSlot(nowWallclockSeconds(), chain.slotConfig)
+  ## Slot containing the current time. Slot 0 before genesis.
+  chain.ledger.config.eras.slot_of_time(chain.wallclock()).get(0)
 
 proc readdBranchTxs(chain: var Chain, fromId, toId: BlockId) =
   # TODO: In Bootstrap mode, reorganizations can span deep forks (potentially back to genesis /

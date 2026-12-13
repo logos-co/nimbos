@@ -9,7 +9,6 @@
 {.used.}
 
 import
-  std/times,
   ../testutil,
   ../logos_chain/sync/helpers,
   ../../logos_chain/zk/poc,
@@ -26,7 +25,6 @@ proc setupChain(
     gid = blockId(genesis.header)
   var c = initTestChain(genesis, securityParam = securityParam, verifier = verifier)
   c.switchToOnline()
-  c.slotConfig.genesisTime = uint64(getTime().toUnix() - 500)
   var s = c.ledger.state(gid).get()
   s.feeMarket.executionBaseFee = 0
   s.feeMarket.storageGasPrice = 0

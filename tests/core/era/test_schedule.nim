@@ -130,6 +130,11 @@ suite "core/era/schedule":
     # (2^64 − 1 − 430) div 100 + 6 passes 2^32 − 1.
     check s.epoch_of_slot(high(uint64)) == Opt.none(EpochNumber)
 
+    for (epoch, era) in [
+        (0'u32, 0), (2'u32, 0), (3'u32, 1), (4'u32, 1), (5'u32, 2), (6'u32, 3),
+        (7'u32, 3)]:
+      check s.era_of_epoch(epoch) == era
+
     for (epoch, slot) in [
         (0'u32, 0'u64), (2'u32, 200'u64), (3'u32, 300'u64), (4'u32, 350'u64),
         (5'u32, 400'u64), (6'u32, 430'u64), (7'u32, 530'u64)]:

@@ -16,7 +16,7 @@
 {.used.}
 
 import
-  std/[os, strutils, tables, times],
+  std/[os, strutils, tables],
   results,
   stew/[byteutils, io2],
   stint,
@@ -52,7 +52,8 @@ func withRecord(ds: DeploymentSettings, record: EraParameters): DeploymentSettin
 proc initZeroFeeChain(ds: DeploymentSettings): Chain =
   var chain = Chain.init(ds, mockVerifyLeaderProof).expect("chain init")
   chain.switchToOnline()
-  chain.slotConfig.genesisTime = uint64(getTime().toUnix() - 100)
+  let genesis = ds.eras.start_time_of_era(0)
+  chain.wallclock = proc(): WallclockSeconds = genesis + 100
   let gid = blockId(chain.genesisBlock.header)
   var s = chain.ledger.state(gid).get()
   s.feeMarket.executionBaseFee = 0
@@ -68,9 +69,9 @@ suite "chain/epoch wiring (devnet deployment settings)":
     let cfg = ledgerConfig(ds)
     check:
       # k = 30, f = 1/20 → base period 600, epoch length 6000, TSI window 3600
-      cfg.epochSchedule.basePeriodLength == 600
-      cfg.epochSchedule.epochLength == 6000
-      cfg.epochSchedule.nonceContributionPeriod == 3600
+      cfg.eras.epochSchedule(0).basePeriodLength == 600
+      cfg.eras.epoch_length(0) == 6000
+      cfg.eras.epochSchedule(0).nonceContributionPeriod == 3600
       cfg.slotActivationCoeff == Ratio(num: 1, den: 20)
       cfg.learningRate == Ratio(num: 1, den: 2)
       cfg.uncleWindowSlots == 240 # W = 12 blocks at f = 1/20
@@ -118,7 +119,7 @@ suite "chain/epoch wiring (devnet deployment settings)":
         SdpRegistry.init(
           ds.eras.parameters(0),
           blendRewardsParams(
-            ds.eras.parameters(0), cfg.epochSchedule.epochLength)), cfg).valueOr:
+            ds.eras.parameters(0), ds.eras.epoch_length(0))), cfg).valueOr:
         check false
         return
     check:
@@ -147,12 +148,19 @@ suite "chain/epoch wiring (devnet deployment settings)":
         check false
         return
     check:
-      chain.slotConfig.genesisTime == 0x69fe6991'u64
-      chain.slotConfig.slotDurationSeconds == 1
       genesisState.latestUtxos.len == 5
       genesisState.epochs.activeEpoch.totalStake == 100201
       genesisState.epochs.nextEpoch.epoch == 1
       chain.currentWallclockSlot() > 0 # devnet genesis lies in the past
+
+  # Fails when the slot before genesis wraps to a large slot.
+  test "the wallclock slot counts from genesis, and is 0 before genesis":
+    var chain = Chain.init(ds, mockVerifyLeaderProof).expect("chain init")
+    let genesis = ds.eras.start_time_of_era(0)
+    chain.wallclock = proc(): WallclockSeconds = genesis + 10
+    check chain.currentWallclockSlot() == 10
+    chain.wallclock = proc(): WallclockSeconds = genesis - 10
+    check chain.currentWallclockSlot() == 0
 
   test "tryApplyBlock ingests a child of genesis end-to-end":
     var chain = Chain.init(ds, mockVerifyLeaderProof).valueOr:
@@ -353,8 +361,9 @@ suite "chain/epoch wiring (devnet deployment settings)":
 
   test "selectTxsForProposal automatically advances epochs across boundaries":
     var chain = initZeroFeeChain(ds)
-    # Set genesis in the past so slot 6500 is within current wallclock
-    chain.slotConfig.genesisTime = uint64(getTime().toUnix() - 7000)
+    # The wallclock is at slot 7000, so slot 6500 is not in the future.
+    let genesis = ds.eras.start_time_of_era(0)
+    chain.wallclock = proc(): WallclockSeconds = genesis + 7000
 
     let
       gid = blockId(chain.genesisBlock.header)
