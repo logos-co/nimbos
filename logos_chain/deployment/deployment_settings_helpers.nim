@@ -86,7 +86,7 @@ func parseDecimal*(node: YamlNode, T: type SomeUnsignedInt): Opt[T] =
 
 func parseDecimal*(node: YamlNode, T: type UInt128): Opt[UInt128] =
   ## `node` as a `UInt128` when it is a plain decimal integer that fits.
-  const maxText = "340282366920938463463374607431768211455" # 2^128 - 1
+  const maxText = $high(UInt128)
   let s = node.content
   # The stint parser wraps on overflow, so compare the text first.
   if not node.isDecimal or s.len > maxText.len or
@@ -122,7 +122,7 @@ func reqUInt32*(root: YamlNode, path: openArray[string]): Result[uint32, string]
 func parseByteSeqNode(node: YamlNode, path: string): Result[seq[byte], string] =
   if node.kind != ySequence:
     return err("deployment-settings: expected byte sequence at " & path)
-  var bytes: seq[byte]
+  var bytes = newSeqOfCap[byte](node.len)
   for i in 0 ..< node.len:
     let bVal = node[i].parseDecimal(uint8).valueOr:
       return err("deployment-settings: expected a byte 0..255 at " & path & "[" & $i & "]")
