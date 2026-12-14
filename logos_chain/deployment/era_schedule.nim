@@ -22,17 +22,12 @@ import
 export schedule
 
 func reqUInt128(node: YamlNode, path: openArray[string]): Result[UInt128, string] =
-  const maxText = "340282366920938463463374607431768211455" # 2^128 - 1
-  let s = ? reqScalar(node, path)
-  # The stint parser wraps on overflow, reads "" as 0, skips spaces and
-  # asserts on a radix prefix. Accept only decimal digits up to 2^128 - 1.
-  if s.len > 0 and s.allCharsInSet(Digits) and
-      (s.len < maxText.len or (s.len == maxText.len and s <= maxText)):
-    try:
-      return ok(parse(s, UInt128))
-    except ValueError:
-      discard
-  err("deployment-settings: expected an integer below 2^128 at " & path.join("."))
+  let n = yamlGetPathNode(node, path).valueOr:
+    return err("deployment-settings: missing " & path.join("."))
+  let v = n.parseDecimal(UInt128).valueOr:
+    return err(
+      "deployment-settings: expected an integer below 2^128 at " & path.join("."))
+  ok(v)
 
 func reqRatio(node: YamlNode, path: seq[string]): Result[Ratio, string] =
   ok(Ratio(
@@ -164,26 +159,38 @@ func reqRecord(record: YamlNode): Result[EraParameters, string] =
 
 func parseEraSchedule*(root: YamlNode): Result[seq[EraEntry], string] =
   ## The entries of the `eras` mapping of `root`, sorted by first epoch.
+  ## The file must list them in that order.
   let eras = yamlGetPathNode(root, ["eras"]).valueOr:
     return err("deployment-settings: missing eras")
   if eras.kind != yMapping:
     return err("deployment-settings: expected a mapping at eras")
-  var entries = newSeqOfCap[EraEntry](eras.len)
+  # The mapping is a hash table, so read the keys in the order of the file.
+  var pairs = newSeqOfCap[(YamlNode, YamlNode)](eras.len)
   for key, value in eras.fields:
+    pairs.add((key, value))
+  pairs.sort(func(a, b: (YamlNode, YamlNode)): int =
+    cmp((a[0].startPos.line, a[0].startPos.column),
+        (b[0].startPos.line, b[0].startPos.column)))
+  var entries = newSeqOfCap[EraEntry](eras.len)
+  for (key, value) in pairs:
     if key.kind != yScalar:
       return err("deployment-settings: expected an epoch number key in eras")
     let path = @["eras", key.content]
     if $value.tag != "!V1":
       return err("deployment-settings: expected tag !V1 at " & path.join("."))
-    let epoch = parseDecimalUInt64(key.content).valueOr:
+    let epoch = key.parseDecimal(uint64).valueOr:
       return err(
         "deployment-settings: expected an epoch number at " & path.join("."))
     if epoch > uint64(high(EpochNumber)):
       return err("deployment-settings: " & path.join(".") & " exceeds 32 bits")
+    # The first epochs must increase in file order. A file that lists the
+    # eras in another order is more probably a mistake than a choice.
+    if entries.len > 0 and epoch <= uint64(entries[^1].firstEpoch):
+      return err("deployment-settings: " & path.join(".") &
+        " must come after epoch " & $entries[^1].firstEpoch)
     let record = reqRecord(value).valueOr:
       return err(error & " (in " & path.join(".") & ")")
     entries.add((EpochNumber(epoch), record))
-  entries.sort(func(a, b: EraEntry): int = cmp(a.firstEpoch, b.firstEpoch))
   ok(entries)
 
 {.pop.}

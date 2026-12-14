@@ -16,7 +16,13 @@ import
   ../logos_chain/deployment/[deployment_settings_helpers, era_schedule],
   ./core/era/era_test_records
 
-const fixtureText = staticRead("fixtures/era-schedule.yaml")
+const
+  fixtureText = staticRead("fixtures/era-schedule.yaml")
+  era0Text = fixtureText.substr(fixtureText.find("  0: !V1"))
+
+func eraText(epoch: int): string =
+  ## The era of the fixture under the key `epoch`.
+  era0Text.replace("  0: !V1", "  " & $epoch & ": !V1")
 
 proc parseText(text: string): Result[seq[EraEntry], string] =
   parseEraSchedule(? parseDeploymentSettingsYaml(text))
@@ -77,15 +83,35 @@ eras:
     let text = fixtureText.replace("0: !V1", "4294967296: !V1")
     check parseText(text).error.contains("eras.4294967296 exceeds 32 bits")
 
-  # Fails when the entries keep the order of the file.
-  test "parseEraSchedule sorts the entries by first epoch":
-    let
-      era0 = fixtureText.substr(fixtureText.find("  0: !V1"))
-      text = "eras:\n" & era0.replace("  0: !V1", "  5: !V1") & era0
-      entries = parseText(text).get
+  # Fails when the parser reads the keys in hash order, not file order.
+  test "parseEraSchedule reads the eras in the order of the file":
+    let entries = parseText("eras:\n" & eraText(0) & eraText(5) & eraText(9)).get
     check:
-      entries.len == 2
+      entries.len == 3
       entries[0].firstEpoch == 0
       entries[1].firstEpoch == 5
+      entries[2].firstEpoch == 9
+
+  test "parseEraSchedule rejects eras that are not in increasing order":
+    check parseText("eras:\n" & eraText(5) & eraText(0)).error.contains(
+      "eras.0 must come after epoch 5")
+
+  test "parseEraSchedule rejects a quoted integer or a leading zero":
+    for bad in ["'42'", "\"42\"", "042"]:
+      let text = fixtureText.replace(
+        "slot_duration_in_seconds: 42", "slot_duration_in_seconds: " & bad)
+      check parseText(text).error.contains(
+        "expected non-negative integer at time.slot_duration_in_seconds")
+
+  test "parseEraSchedule rejects a quoted epoch key":
+    let text = fixtureText.replace("0: !V1", "'0': !V1")
+    check parseText(text).error.contains("expected an epoch number at eras.0")
+
+  test "parseEraSchedule rejects a quoted UInt128 field":
+    let text = fixtureText.replace(
+      "core_handshake_deadline_in_rounds: 10",
+      "core_handshake_deadline_in_rounds: '10'")
+    check parseText(text).error.contains(
+      "below 2^128 at blend.core.core_handshake_deadline_in_rounds")
 
 {.pop.}

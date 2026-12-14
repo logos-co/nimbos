@@ -11,8 +11,9 @@ import
   std/strutils,
   chronos,
   results,
-  stew/[assign2, byteutils],
-  yaml/[dom, loading],
+  stint,
+  stew/[assign2, base10, byteutils],
+  yaml/[dom, loading, style],
   libp2p/multiaddress,
   ../chain/genesis,
   ../core/[types, mantle/tx_types],
@@ -66,19 +67,40 @@ func reqScalar*(root: YamlNode, path: openArray[string]): Result[string, string]
     return err("deployment-settings: missing or non-scalar " & path.join("."))
   ok(s)
 
-func parseDecimalUInt64*(s: string): Opt[uint64] =
-  ## `s` as a `uint64` when it is only decimal digits and fits.
-  # `parseBiggestUInt` also accepts a leading `+` and `_` between digits.
-  if s.len > 0 and s.allCharsInSet(Digits):
-    try:
-      return Opt.some(uint64(parseBiggestUInt(s)))
-    except ValueError:
-      discard
-  Opt.none(uint64)
+func isDecimal(node: YamlNode): bool =
+  ## Whether `node` is a plain scalar of decimal digits with no leading zero.
+  # YAML reads a quoted scalar, and a number with a leading zero, as a
+  # string. The digit check also keeps signs, `_`, spaces and radix
+  # prefixes away from the parsers below.
+  node.kind == yScalar and node.scalarStyle == ssPlain and
+    node.content.len > 0 and node.content.allCharsInSet(Digits) and
+    (node.content.len == 1 or node.content[0] != '0')
+
+func parseDecimal*(node: YamlNode, T: type SomeUnsignedInt): Opt[T] =
+  ## `node` as a `T` when it is a plain decimal integer that fits.
+  if not node.isDecimal:
+    return Opt.none(T)
+  let v = Base10.decode(T, node.content).valueOr:
+    return Opt.none(T)
+  Opt.some(v)
+
+func parseDecimal*(node: YamlNode, T: type UInt128): Opt[UInt128] =
+  ## `node` as a `UInt128` when it is a plain decimal integer that fits.
+  const maxText = "340282366920938463463374607431768211455" # 2^128 - 1
+  let s = node.content
+  # The stint parser wraps on overflow, so compare the text first.
+  if not node.isDecimal or s.len > maxText.len or
+      (s.len == maxText.len and s > maxText):
+    return Opt.none(UInt128)
+  try:
+    Opt.some(parse(s, UInt128))
+  except ValueError:
+    Opt.none(UInt128)
 
 func reqUInt64*(root: YamlNode, path: openArray[string]): Result[uint64, string] =
-  let s = ? reqScalar(root, path)
-  let v = parseDecimalUInt64(s).valueOr:
+  let node = yamlGetPathNode(root, path).valueOr:
+    return err("deployment-settings: missing " & path.join("."))
+  let v = node.parseDecimal(uint64).valueOr:
     return err(
       "deployment-settings: expected non-negative integer at " & path.join("."))
   ok(v)
@@ -102,17 +124,9 @@ func parseByteSeqNode(node: YamlNode, path: string): Result[seq[byte], string] =
     return err("deployment-settings: expected byte sequence at " & path)
   var bytes: seq[byte]
   for i in 0 ..< node.len:
-    let bNode = node[i]
-    if bNode.kind != yScalar:
-      return err("deployment-settings: expected byte scalar at " & path & "[" & $i & "]")
-    let bVal =
-      try:
-        parseInt(bNode.content)
-      except ValueError:
-        return err("deployment-settings: expected byte integer at " & path & "[" & $i & "]")
-    if bVal < 0 or bVal > 255:
-      return err("deployment-settings: byte out of range at " & path & "[" & $i & "]")
-    bytes.add(byte(bVal))
+    let bVal = node[i].parseDecimal(uint8).valueOr:
+      return err("deployment-settings: expected a byte 0..255 at " & path & "[" & $i & "]")
+    bytes.add(bVal)
   ok(bytes)
 
 func parseBytesNode(node: YamlNode, path: string): Result[seq[byte], string] =
@@ -143,12 +157,9 @@ func parseFieldElementNode(node: YamlNode, path: string): Result[FieldElement, s
   ok(fe)
 
 func parseUIntNode(node: YamlNode, path: string): Result[uint64, string] =
-  if node.kind != yScalar:
-    return err("deployment-settings: expected unsigned integer scalar at " & path)
-  try:
-    ok(parseBiggestUInt(node.content).uint64)
-  except ValueError:
-    err("deployment-settings: invalid unsigned integer at " & path)
+  let v = node.parseDecimal(uint64).valueOr:
+    return err("deployment-settings: invalid unsigned integer at " & path)
+  ok(v)
 
 func parseEd25519PublicKeyNode(node: YamlNode, path: string): Result[Ed25519PublicKey, string] =
   if node.kind != yScalar:
@@ -521,15 +532,8 @@ func parseSignedMantleTxFromOpsYaml*(
 
     let opcodeNode = yamlGetPathNode(opNode, ["opcode"]).valueOr:
       return err("deployment-settings: expected scalar opcode at " & opsPathPrefix & "[" & $i & "].opcode")
-    if opcodeNode.kind != yScalar:
-      return err("deployment-settings: expected scalar opcode at " & opsPathPrefix & "[" & $i & "].opcode")
-    let opcodeVal =
-      try:
-        parseInt(opcodeNode.content)
-      except ValueError:
-        return err("deployment-settings: expected integer opcode at " & opsPathPrefix & "[" & $i & "].opcode")
-    if opcodeVal < 0 or opcodeVal > high(Opcode).int:
-      return err("deployment-settings: opcode must be >= 0 at " & opsPathPrefix & "[" & $i & "].opcode")
+    let opcodeVal = opcodeNode.parseDecimal(uint8).valueOr:
+      return err("deployment-settings: expected an opcode 0..255 at " & opsPathPrefix & "[" & $i & "].opcode")
 
     let opcodeU8 = Opcode(opcodeVal)
     if not isSupportedOpcode(opcodeU8):

@@ -243,6 +243,17 @@ suite "deployment-settings":
       r.isErr
       "unsupported opcode" in r.error
 
+  # Fails when a genesis reader parses the text without the integer rule.
+  test "parseDeploymentSettings: quoted opcode and zero-padded note value rejected":
+    let
+      opcode = parse(configText.replace("opcode: 0", "opcode: '0'"))
+      value = parse(configText.replace("value: 100000", "value: 0100000"))
+    check:
+      opcode.isErr
+      "expected an opcode 0..255" in opcode.error
+      value.isErr
+      "invalid unsigned integer" in value.error
+
   test "parseDeploymentSettings names the era and the rule of an invalid record":
     let r = parse(configText.replace("denominator: 20", "denominator: 0"))
     check:
