@@ -17,7 +17,8 @@ import
   ./types
 
 from stew/byteutils import toBytes
-from ../core/era/schedule import epoch_of_slot
+from ../core/era/schedule import
+  epoch_of_slot, epochSchedule, nonceContributionPeriod, parametersOf
 from ../core/mantle/primitives import slotToFr
 
 export clock, types, hasher, block_density, blend_difficulty
@@ -113,7 +114,9 @@ proc genesisEpochTracker*(
 ): Result[EpochTracker, LedgerError] =
   ## Chain-start bookkeeping: epoch-0 and epoch-1 states both seeded from
   ## the genesis values, density window over epoch 0's first two phases.
-  let epoch0 = ?genesisEpochState(0, nonce, root, totalStake, cfg.slotActivationCoeff)
+  let epoch0 = ?genesisEpochState(
+    0, nonce, root, totalStake,
+    cfg.eras.parametersOf(0).cryptarchia.slotActivationCoeff)
   var epoch1 = epoch0
   epoch1.epoch = 1
   # Epoch 0 has no earlier epoch. The genesis nonce as the previous nonce
@@ -134,16 +137,19 @@ func rotate(
   # running values when whole epochs passed without a block — nothing was
   # snapshotted then), refresh D from the observed density plus one
   # zero-density correction per skipped epoch, reseed the next snapshot.
-  # The period of each measured epoch comes from its era. `f` and the
-  # learning rate come from era 0.
-  var stake = total_stake_inference(
-    t.activeEpoch.totalStake, t.blockDensity.density,
-    cfg.eras.epochSchedule(t.activeEpoch.epoch).nonceContributionPeriod,
-    cfg.learningRate, cfg.slotActivationCoeff)
-  for skipped in (t.activeEpoch.epoch + 1) ..< newEpoch:
+  # One inference after each epoch from the active epoch to `newEpoch`. It
+  # measures with `f` and the period of the era of the measured epoch, and
+  # infers with the learning rate of the era of the next epoch. A skipped
+  # epoch has no blocks.
+  template c(epoch: EpochNumber): untyped =
+    cfg.eras.parametersOf(epoch).cryptarchia
+  var stake = t.activeEpoch.totalStake
+  for measured in t.activeEpoch.epoch ..< newEpoch:
     stake = total_stake_inference(
-      stake, 0, cfg.eras.epochSchedule(skipped).nonceContributionPeriod,
-      cfg.learningRate, cfg.slotActivationCoeff)
+      stake,
+      if measured == t.activeEpoch.epoch: t.blockDensity.density else: 0,
+      cfg.eras.epochSchedule(measured).nonceContributionPeriod,
+      c(measured + 1).learningRate, c(measured).slotActivationCoeff)
   # Blend difficulty chain: one epoch close per crossed epoch. A skipped
   # epoch reads as no load and eases the threshold one clamp step.
   # Epoch e+1's value derives from epoch e-1's closed load and epoch e's
@@ -163,7 +169,7 @@ func rotate(
   let
     seedDifficulty = compute_epoch_blend_difficulty(
       density.lastClosedOrEmpty(), promotedDifficulty)
-    values = lottery_constants(cfg.slotActivationCoeff, stake).valueOr:
+    values = lottery_constants(c(newEpoch).slotActivationCoeff, stake).valueOr:
       return err(UnsupportedLotteryF)
     promoted =
       if newEpoch == t.activeEpoch.epoch + 1:

@@ -175,16 +175,9 @@ func parseEraSchedule*(root: YamlNode): Result[seq[EraEntry], string] =
     let path = @["eras", key.content]
     if $value.tag != "!V1":
       return err("deployment-settings: expected tag !V1 at " & path.join("."))
-    # `parseBiggestUInt` also accepts a leading `+` and `_` between digits.
-    if key.content.len == 0 or not key.content.allCharsInSet(Digits):
+    let epoch = parseDecimalUInt64(key.content).valueOr:
       return err(
         "deployment-settings: expected an epoch number at " & path.join("."))
-    let epoch =
-      try:
-        parseBiggestUInt(key.content)
-      except ValueError:
-        return err(
-          "deployment-settings: expected an epoch number at " & path.join("."))
     if epoch > uint64(high(EpochNumber)):
       return err("deployment-settings: " & path.join(".") & " exceeds 32 bits")
     let record = reqRecord(value).valueOr:

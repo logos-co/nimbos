@@ -66,27 +66,22 @@ func reqScalar*(root: YamlNode, path: openArray[string]): Result[string, string]
     return err("deployment-settings: missing or non-scalar " & path.join("."))
   ok(s)
 
-template reqParsed(
-    root: YamlNode,
-    path: openArray[string],
-    parse: untyped,
-    expectedType: string
-): untyped =
-  let s = ? reqScalar(root, path)
-  try:
-    ok(parse(s))
-  except ValueError:
-    err("deployment-settings: expected " & expectedType & " at " & path.join("."))
-
-func reqUInt64*(root: YamlNode, path: openArray[string]): Result[uint64, string] =
-  let s = ? reqScalar(root, path)
+func parseDecimalUInt64*(s: string): Opt[uint64] =
+  ## `s` as a `uint64` when it is only decimal digits and fits.
   # `parseBiggestUInt` also accepts a leading `+` and `_` between digits.
   if s.len > 0 and s.allCharsInSet(Digits):
     try:
-      return ok(parseBiggestUInt(s))
+      return Opt.some(uint64(parseBiggestUInt(s)))
     except ValueError:
       discard
-  err("deployment-settings: expected non-negative integer at " & path.join("."))
+  Opt.none(uint64)
+
+func reqUInt64*(root: YamlNode, path: openArray[string]): Result[uint64, string] =
+  let s = ? reqScalar(root, path)
+  let v = parseDecimalUInt64(s).valueOr:
+    return err(
+      "deployment-settings: expected non-negative integer at " & path.join("."))
+  ok(v)
 
 func reqUInt*(
     root: YamlNode, path: openArray[string], T: type SomeUnsignedInt

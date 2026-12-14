@@ -11,16 +11,10 @@
 import
   unittest2,
   ../../logos_chain/consensus/clock,
+  ../../logos_chain/core/era/schedule,
   ../ledger/test_helpers
 
 suite "consensus/clock":
-  test "slotsForBlocks is ⌊blocks/f⌋ for every deployment":
-    check:
-      slotsForBlocks(5, Ratio(num: 1, den: 2)) == 10
-      slotsForBlocks(2160, Ratio(num: 1, den: 30)) == 64800 # mainnet
-      slotsForBlocks(30, Ratio(num: 1, den: 20)) == 600 # devnet
-      slotsForBlocks(30, Ratio(num: 1, den: 10)) == 300 # standalone
-
   test "nonce contribution period is the first two phases":
     check testEras().epochSchedule(0).nonceContributionPeriod == 60
 

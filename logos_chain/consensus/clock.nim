@@ -12,7 +12,7 @@ import
   results,
   ../core/era/schedule
 
-export results, EraSchedule, Ratio, SlotNumber, EpochNumber
+export results, EraSchedule, EpochSchedule, Ratio, SlotNumber, EpochNumber
 
 type
   WallclockSeconds* = uint64
@@ -20,46 +20,9 @@ type
   WallclockFn* = proc(): WallclockSeconds {.gcsafe, raises: [].}
     ## Returns the current time in unix seconds.
 
-  EpochSchedule* = object
-    ## Epoch-phase multipliers over the base period ⌊k/f⌋ (mainnet 3/3/4).
-    basePeriodLength*: uint64 ## ⌊k/f⌋
-    stakeDistributionStabilization*: uint64
-    nonceBuffer*: uint64
-    nonceStabilization*: uint64
-
 proc nowWallclockSeconds*(): WallclockSeconds =
   ## Returns current system time in wallclock seconds (non-negative unix timestamp).
   uint64(max(getTime().toUnix(), 0'i64))
-
-func slotsForBlocks*(blocks: uint64, f: Ratio): uint64 =
-  ## ⌊blocks/f⌋, the expected slots to produce `blocks` blocks at rate `f`.
-  doAssert f.num > 0 and f.den > 0
-  blocks * f.den div f.num
-
-func blocksForSlots*(slots: uint64, f: Ratio): uint64 =
-  ## ⌊slots·f⌋, the expected blocks in `slots` slots at rate `f`.
-  # The first term counts the whole multiples of `f.den`. The second term
-  # counts the remainder. This form is exact. The second product is below
-  # 2^64, because both parts of `f` are `uint32`. The first product is at
-  # most `slots`, because the era record rules make `f` less than 1.
-  doAssert f.den > 0
-  slots div f.den * f.num + slots mod f.den * f.num div f.den
-
-func epochSchedule*(c: CryptarchiaParameters): EpochSchedule =
-  ## The phase lengths of an epoch of the era of `c`.
-  EpochSchedule(
-    basePeriodLength: slotsForBlocks(uint64(c.securityParam), c.slotActivationCoeff),
-    stakeDistributionStabilization: uint64(c.epochConfig[0]),
-    nonceBuffer: uint64(c.epochConfig[1]),
-    nonceStabilization: uint64(c.epochConfig[2]))
-
-func epochSchedule*(eras: EraSchedule, epoch: EpochNumber): EpochSchedule =
-  ## The phase lengths of `epoch`, from the record of its era.
-  eras.parameters(eras.era_of_epoch(epoch)).cryptarchia.epochSchedule
-
-func nonceContributionPeriod*(s: EpochSchedule): uint64 =
-  ## Stake-distribution + buffer phases; also the TSI observation window.
-  (s.stakeDistributionStabilization + s.nonceBuffer) * s.basePeriodLength
 
 func slotInEpoch*(
     eras: EraSchedule, epoch: EpochNumber, offset: uint64): SlotNumber =
@@ -81,8 +44,7 @@ func stakeDistributionSnapshot*(
   ## First slot of the previous epoch, where the eligible notes of `epoch`
   ## freeze.
   doAssert epoch >= 1, "epoch-0 state is hardcoded at genesis"
-  eras.first_slot_of_epoch(epoch - 1).expect(
-    "the epoch starts at or before the wallclock slot")
+  eras.slotInEpoch(epoch - 1, 0)
 
 func nonceSnapshot*(eras: EraSchedule, epoch: EpochNumber): SlotNumber =
   ## Slot where the nonce of `epoch` freezes: the first slot after the first

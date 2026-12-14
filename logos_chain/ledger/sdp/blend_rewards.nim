@@ -69,7 +69,7 @@ let KeyNullifierDomainFr*: FieldElement =
 
 # The quota circuit compares 20-bit integers. A quota at or past this
 # bound admits no proof, so it is a parameter bug, not a proof property.
-const MaxCircuitQuota = 1'u64 shl 20
+const MaxCircuitQuota* = 1'u64 shl 20
 
 func leaderQuota(params: BlendRewardsParams): uint64 =
   ## Blending operations one election win buys: `Q_L = beta * (1 + R_D)`.

@@ -11,6 +11,8 @@ import
   ../consensus/clock,
   ../utils/hash_trie_map
 
+from ../core/era/schedule import epochSchedule, nonceContributionPeriod
+
 export clock
 
 type BlockDensity* = object

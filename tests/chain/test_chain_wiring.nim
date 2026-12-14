@@ -23,7 +23,8 @@ import
   ../testutil,
   ../../logos_chain/chain/chain,
   ../../logos_chain/deployment/deployment_settings,
-  ../../logos_chain/ledger/poq_verifier
+  ../../logos_chain/ledger/poq_verifier,
+  ../deployment_test_helpers
 
 const
   testsDir = currentSourcePath.rsplit({os.DirSep, os.AltSep}, 1)[0]
@@ -40,14 +41,6 @@ func parseGenesis(ds: DeploymentSettings):
     validTx = ds.genesisState.validGenesisTx
     param = cryptarchiaParameter(validTx).expect("valid cryptarchia parameter")
   (validTx, param)
-
-func withRecord(ds: DeploymentSettings, record: EraParameters): DeploymentSettings =
-  ## `ds` with `record` as the record of era 0.
-  var res = ds
-  res.eras = EraSchedule.init(
-    [(0'u32, record)], blockId(ds.genesisState.header),
-    ds.eras.start_time_of_era(0)).expect("valid record")
-  res
 
 proc initZeroFeeChain(ds: DeploymentSettings): Chain =
   var chain = Chain.init(ds, mockVerifyLeaderProof).expect("chain init")
@@ -72,8 +65,6 @@ suite "chain/epoch wiring (devnet deployment settings)":
       cfg.eras.epochSchedule(0).basePeriodLength == 600
       cfg.eras.epoch_length(0) == 6000
       cfg.eras.epochSchedule(0).nonceContributionPeriod == 3600
-      cfg.slotActivationCoeff == Ratio(num: 1, den: 20)
-      cfg.learningRate == Ratio(num: 1, den: 2)
       cfg.uncleWindowSlots == 240 # W = 12 blocks at f = 1/20
 
   test "ledgerConfig derives the PoW reward parameters":

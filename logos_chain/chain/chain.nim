@@ -93,8 +93,6 @@ func ledgerConfig*(settings: DeploymentSettings): LedgerConfig =
     expectedBlocksPerEpoch = settings.eras.expectedBlocksPerEpoch(0)
   LedgerConfig(
     eras: settings.eras,
-    slotActivationCoeff: f,
-    learningRate: c.learningRate,
     faucetPk: Opt.some(settings.genesisState.faucetZkPublicKey),
     uncleWindowSlots: slotsForBlocks(uint64(c.uncleReferenceWindowInBlock), f),
     pow: PowRewardConfig(

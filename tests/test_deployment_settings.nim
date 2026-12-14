@@ -14,7 +14,8 @@ import
   stew/[byteutils, io2],
   ../logos_chain/conf,
   ../logos_chain/core/types,
-  ../logos_chain/deployment/deployment_settings
+  ../logos_chain/deployment/deployment_settings,
+  ./deployment_test_helpers
 
 const
   testsDir = currentSourcePath.rsplit({os.DirSep, os.AltSep}, 1)[0]
@@ -28,18 +29,6 @@ proc parse(text: string): Result[DeploymentSettings, string] =
   parseDeploymentSettings(text, ".")
 
 let canonical = parse(configText).expect("valid deployment settings")
-
-func withEras(
-    ds: DeploymentSettings, entries: openArray[EraEntry]): DeploymentSettings =
-  ## `ds` with the era schedule of `entries`.
-  var res = ds
-  res.eras = EraSchedule.init(
-    entries, blockId(ds.genesisState.header),
-    ds.eras.start_time_of_era(0)).expect("valid records")
-  res
-
-func withRecord(ds: DeploymentSettings, record: EraParameters): DeploymentSettings =
-  ds.withEras([(0'u32, record)])
 
 proc writeFiles(files: openArray[(string, string)]): string =
   ## A new folder that holds `files`, each a relative path and its text.

@@ -96,8 +96,6 @@ type
     ## Chain configuration. The fields after `eras` come from era 0, because
     ## the loader accepts one era only.
     eras*: EraSchedule
-    slotActivationCoeff*: Ratio ## f — exact, keyed into the lottery table
-    learningRate*: Ratio ## beta of total stake inference
     faucetPk*: Opt[ZkPublicKey] ## excluded from the genesis total-stake sum
     uncleWindowSlots*: uint64 ## ⌊W / f⌋, the uncle reference window in slots
     pow*: PowRewardConfig

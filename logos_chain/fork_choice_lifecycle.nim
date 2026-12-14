@@ -15,7 +15,6 @@ import
   results,
   stew/byteutils,
   ./consensus/consensus_state,
-  ./consensus/clock,
   ./chain/block_processor,
   ./node_state
 
@@ -100,7 +99,7 @@ proc initLifecycle(
 ): ForkChoiceLifecycle =
   let
     savedState = loadNodeState(dataDir)
-    nowUnix = nowWallclockSeconds()
+    nowUnix = processor.wallclock()
     (lastOnlineOpt, effectiveLib) = inspectSavedState(savedState, processor.consensus)
     (startupRule, startupReason) = determineStartupForkChoiceRule(
       explicitBootstrapFlag = explicitBootstrap,
@@ -148,7 +147,7 @@ func canProposeBlocks*(self: ForkChoiceLifecycle): bool =
 proc persist(self: ForkChoiceLifecycle) =
   if self.phase == LifecyclePhase.Online:
     let
-      nowUnix = nowWallclockSeconds()
+      nowUnix = self.processor.wallclock()
       libId = self.processor.consensus.latestImmutable.id
     saveNodeState(self.dataDir, nowUnix, libId).isOkOr:
       warn "Failed to persist node state", error

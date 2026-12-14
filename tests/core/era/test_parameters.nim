@@ -16,6 +16,13 @@ import
   ./era_test_records
 
 suite "core/era/parameters":
+  test "slotsForBlocks is ⌊blocks/f⌋ for every deployment":
+    check:
+      slotsForBlocks(5, Ratio(num: 1, den: 2)) == 10
+      slotsForBlocks(2160, Ratio(num: 1, den: 30)) == 64800 # mainnet
+      slotsForBlocks(30, Ratio(num: 1, den: 20)) == 600 # devnet
+      slotsForBlocks(30, Ratio(num: 1, den: 10)) == 300 # standalone
+
   # Fails on a wrong field order, width or endianness.
   test "encode writes the known 440 bytes":
     check encode(interopRecord).toHex == interopRecordHex

@@ -22,9 +22,10 @@ import
   ../core/era/schedule,
   ./[deployment_settings_helpers, era_schedule]
 
-from ../consensus/clock import blocksForSlots
 from ../core/mantle/primitives import TokenValue
 from ../core/types import blockId, createGenesisHeader
+from ../ledger/sdp/blend_rewards import MaxCircuitQuota
+from ../ledger/sdp/state import SnapshotFinalizationDelay
 from ../zk/pol_lottery import Bn254POrder, isSupportedLotteryF
 
 export dom, deployment_settings_helpers, schedule
@@ -44,10 +45,6 @@ type
     genesisPool*: TokenValue ## POW_REWARD_POOL_GENESIS
     genesisState*: GenesisState
 
-const
-  # The quota circuit compares 20-bit integers.
-  MaxCircuitQuota = 1'u64 shl 20
-
 func rewardTargetCap*(c: CryptarchiaParameters): UInt256 =
   ## `REWARD_TARGET_CAP`: the field modulus shifted right by `minimum_difficulty`.
   if c.minimumDifficulty >= 256:
@@ -63,12 +60,6 @@ func rewardTargetFloor*(c: CryptarchiaParameters): uint64 =
     f = c.emaSmoothingFactor
     p = c.emaSmoothingPrecision
   max(1'u64, (p - 1) div (p - f))
-
-func expectedBlocksPerEpoch*(eras: EraSchedule, n: int): uint64 =
-  ## `EXPECTED_BLOCKS_PER_EPOCH` of era `n`: the epoch length times `f`.
-  blocksForSlots(
-    eras.epoch_length(n),
-    eras.parameters(n).cryptarchia.slotActivationCoeff)
 
 func validateStructure(root: YamlNode): Result[void, string] =
   template needPath(path: openArray[string]) =
@@ -203,8 +194,9 @@ func validateEra(eras: EraSchedule, n: int): Result[void, string] =
       eras.expectedBlocksPerEpoch(n).u256 <= stuint(high(UInt128), 256),
     "rate_den * target_claims_per_block * expected blocks per epoch " &
       "must fit 128 bits")
-  # An `inactivity_period` below 2 excludes every declaration.
-  need(c.serviceParams[ServiceType.bn] >= 2,
+  # An `inactivity_period` below the snapshot delay excludes every
+  # declaration.
+  need(c.serviceParams[ServiceType.bn] >= SnapshotFinalizationDelay,
     "the inactivity_period of BN must be at least 2")
   ok()
 

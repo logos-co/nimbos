@@ -27,6 +27,7 @@ type
   Era = object
     firstEpoch: EpochNumber
     parameters: EraParameters
+    epochSchedule: EpochSchedule
     epochLength: uint64
     firstSlot: SlotNumber
     startTime: uint64
@@ -126,14 +127,9 @@ func init*(
     eraDigests = newSeqOfCap[Hash32](entries.len)
   for n in 0 ..< entries.len:
     template entry: EraEntry = entries[n]
-    template c: CryptarchiaParameters = entry.parameters.cryptarchia
-    template f: Ratio = c.slotActivationCoeff
     let
       overflow = ScheduleError(kind: ScheduleErrorKind.BoundaryOverflow, era: n)
-      # `validate` makes sure that this product fits `uint64`.
-      epochLength =
-        (uint64(c.epochConfig[0]) + c.epochConfig[1] + c.epochConfig[2]) *
-        (uint64(c.securityParam) * f.den div f.num)
+      epochSchedule = entry.parameters.cryptarchia.epochSchedule
       (firstSlot, eraStart) =
         if n == 0:
           (0'u64, startTime)
@@ -153,7 +149,8 @@ func init*(
     eras.add(Era(
       firstEpoch: entry.firstEpoch,
       parameters: entry.parameters,
-      epochLength: epochLength,
+      epochSchedule: epochSchedule,
+      epochLength: epochSchedule.epochLength,
       firstSlot: firstSlot,
       startTime: eraStart,
       forkDigest: fork_digest(genesisId, eraDigests)))
@@ -174,6 +171,11 @@ func epoch_length*(s: EraSchedule, n: int): uint64 =
   ## The number of slots in an epoch of era `n`.
   s.eras[n].epochLength
 
+func expectedBlocksPerEpoch*(s: EraSchedule, n: int): uint64 =
+  ## `EXPECTED_BLOCKS_PER_EPOCH` of era `n`: the epoch length times `f`.
+  blocksForSlots(
+    s.eras[n].epochLength, s.eras[n].parameters.cryptarchia.slotActivationCoeff)
+
 func slot_length*(s: EraSchedule, n: int): uint64 =
   ## The length of a slot of era `n`, in seconds.
   s.eras[n].parameters.time.slotDurationInSeconds
@@ -189,6 +191,14 @@ func era_of_slot*(s: EraSchedule, slot: SlotNumber): int =
 
 func era_of_epoch*(s: EraSchedule, epoch: EpochNumber): int =
   s.last_era_from(firstEpoch, epoch)
+
+func parametersOf*(s: EraSchedule, epoch: EpochNumber): lent EraParameters =
+  ## The parameter record of the era of `epoch`.
+  s.eras[s.era_of_epoch(epoch)].parameters
+
+func epochSchedule*(s: EraSchedule, epoch: EpochNumber): EpochSchedule =
+  ## The phase lengths of `epoch`, from the record of its era.
+  s.eras[s.era_of_epoch(epoch)].epochSchedule
 
 func epoch_of_slot*(s: EraSchedule, slot: SlotNumber): Opt[EpochNumber] =
   ## None when the epoch does not fit `EpochNumber`.

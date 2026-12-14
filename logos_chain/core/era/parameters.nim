@@ -23,6 +23,13 @@ from ../utils import Ratio
 export stint, primitives, Ratio
 
 type
+  EpochSchedule* = object
+    ## Epoch-phase multipliers over the base period ⌊k/f⌋ (mainnet 3/3/4).
+    basePeriodLength*: uint64 ## ⌊k/f⌋
+    stakeDistributionStabilization*: uint64
+    nonceBuffer*: uint64
+    nonceStabilization*: uint64
+
   BlendParameters* = object
     numBlendLayers*: uint64
     minimumNetworkSize*: uint64
@@ -165,6 +172,39 @@ func encode*(p: EraParameters): seq[byte] =
   o.put(p)
   o
 
+func slotsForBlocks*(blocks: uint64, f: Ratio): uint64 =
+  ## ⌊blocks/f⌋, the expected slots to produce `blocks` blocks at rate `f`.
+  doAssert f.num > 0 and f.den > 0
+  blocks * f.den div f.num
+
+func blocksForSlots*(slots: uint64, f: Ratio): uint64 =
+  ## ⌊slots·f⌋, the expected blocks in `slots` slots at rate `f`.
+  # The first term counts the whole multiples of `f.den`. The second term
+  # counts the remainder. This form is exact. The second product is below
+  # 2^64, because both parts of `f` are `uint32`. The first product is at
+  # most `slots`, because the era record rules make `f` less than 1.
+  doAssert f.den > 0
+  slots div f.den * f.num + slots mod f.den * f.num div f.den
+
+func epochSchedule*(c: CryptarchiaParameters): EpochSchedule =
+  ## The phase lengths of an epoch of the era of `c`.
+  EpochSchedule(
+    basePeriodLength: slotsForBlocks(uint64(c.securityParam), c.slotActivationCoeff),
+    stakeDistributionStabilization: uint64(c.epochConfig[0]),
+    nonceBuffer: uint64(c.epochConfig[1]),
+    nonceStabilization: uint64(c.epochConfig[2]))
+
+func phaseSum(s: EpochSchedule): uint64 =
+  s.stakeDistributionStabilization + s.nonceBuffer + s.nonceStabilization
+
+func epochLength*(s: EpochSchedule): uint64 =
+  ## The number of slots in an epoch. `validate` makes sure that it fits.
+  s.phaseSum * s.basePeriodLength
+
+func nonceContributionPeriod*(s: EpochSchedule): uint64 =
+  ## Stake-distribution + buffer phases; also the TSI observation window.
+  (s.stakeDistributionStabilization + s.nonceBuffer) * s.basePeriodLength
+
 func isProperFraction(r: Ratio): bool =
   r.num > 0 and r.num < r.den
 
@@ -209,9 +249,9 @@ func validate*(p: EraParameters): Result[void, ParameterError] =
   # "the sum of the entries of `epoch_config` times ⌊k/f⌋ is below 2^64", from
   # lips PR #529 (not merged): https://github.com/logos-co/logos-lips/pull/529
   # Without the lower bound on `f`, this product can wrap `uint64`.
-  let epochLength = wideningMul(
-    uint64(c.epochConfig[0]) + c.epochConfig[1] + c.epochConfig[2],
-    uint64(c.securityParam) * f.den div f.num)
+  let
+    s = c.epochSchedule
+    epochLength = wideningMul(s.phaseSum, s.basePeriodLength)
   if epochLength.hi != 0:
     return err(ParameterError.EpochLengthOverflow)
 
@@ -220,8 +260,8 @@ func validate*(p: EraParameters): Result[void, ParameterError] =
   if f.num >= f.den:
     return err(ParameterError.ActivationCoeffOutOfRange)
 
-  # "⌊k/(4f)⌋ is at least 1".
-  if uint64(c.securityParam) * f.den div (4 * uint64(f.num)) == 0:
+  # "⌊k/(4f)⌋ is at least 1". ⌊⌊k/f⌋/4⌋ is the same value.
+  if s.basePeriodLength div 4 == 0:
     return err(ParameterError.ZeroGenerationWindow)
 
   # "`max_transactions` is at least 1".

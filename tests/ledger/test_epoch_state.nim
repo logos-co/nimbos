@@ -115,4 +115,22 @@ suite "ledger/epoch_state":
       t2.advanceEpochs(305, fe(9), testLedgerConfig).expect(
         "epoch 3").previousNonce == n2
 
+  # Fails when the learning rate does not come from the era of the next
+  # epoch.
+  test "the inference after epoch 1 uses the learning rate of era 1":
+    # f = 1/10 and the period of era 0 is 60 slots, so 6 blocks are expected.
+    # Epoch 0 has 6 blocks, so the estimate stays 1000. Epoch 1 has 3 blocks.
+    # With the learning rate 1/2 of epoch 2 the estimate is
+    # 1000 · (60 + 10 · 3) / 120 = 750. The rate 1 of era 0 gives 500.
+    var cfg = testLedgerConfig
+    cfg.eras = twoEras()
+    var t = genesisEpochTracker(fe(7), fe(9), 1000, cfg).expect("supported f")
+    for slot in [10'u64, 20, 30, 40, 50, 55, 110, 120, 130]:
+      t = t.advanceEpochs(slot, fe(9), cfg).expect("later slot").recordBlock(
+        slot, fe(3), [])
+    check:
+      t.activeEpoch.totalStake == 1000
+      t.advanceEpochs(200, fe(9), cfg).expect(
+        "epoch 2").activeEpoch.totalStake == 750
+
 {.pop.}

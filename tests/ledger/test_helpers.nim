@@ -29,11 +29,11 @@ from ../testutil import testValidGenesisTx
 
 func testEraRecord(): EraParameters =
   ## A valid era record with phases 3/3/4 over ⌊k/f⌋ = 10 (k = 1,
-  ## f = 1/10), so an epoch is 100 slots.
+  ## f = 1/10), so an epoch is 100 slots. The learning rate is 1.
   var record = validRecord
-  record.cryptarchia.epochConfig = [3'u8, 3, 4]
   record.cryptarchia.securityParam = 1
   record.cryptarchia.slotActivationCoeff = Ratio(num: 1, den: 10)
+  record.cryptarchia.learningRate = Ratio(num: 1, den: 1)
   record
 
 func testEras*(): EraSchedule =
@@ -43,10 +43,12 @@ func testEras*(): EraSchedule =
       "valid record")
 
 func twoEras*(): EraSchedule =
-  ## Era 0 of `testEraRecord`, then from epoch 2 an era with phases 1/1/8.
-  ## Epochs are 100 slots in both eras, so era 1 starts at slot 200.
+  ## Era 0 of `testEraRecord`, then from epoch 2 an era with phases 1/1/8
+  ## and a learning rate of 1/2. Epochs are 100 slots in both eras, so era 1
+  ## starts at slot 200.
   var record = testEraRecord()
   record.cryptarchia.epochConfig = [1'u8, 1, 8]
+  record.cryptarchia.learningRate = Ratio(num: 1, den: 2)
   EraSchedule.init(
     [(EpochNumber(0), testEraRecord()), (EpochNumber(2), record)],
     default(BlockId), 0).expect("valid records")
@@ -56,8 +58,6 @@ const
   # no faucet, so total stake is the plain UTXO sum.
   testLedgerConfig* = LedgerConfig(
     eras: testEras(),
-    slotActivationCoeff: testEraRecord().cryptarchia.slotActivationCoeff,
-    learningRate: Ratio(num: 1, den: 1),
     faucetPk: Opt.none(ZkPublicKey),
     uncleWindowSlots: 20, # keeps the uncle window inside the 60-slot test phases
     # N_b = 100 * 1 div 10 = 10. The reward per claim at genesis is
