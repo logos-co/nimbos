@@ -76,8 +76,8 @@ func leaderQuota(params: BlendRewardsParams): uint64 =
   params.numBlendLayers * (1 + params.dataReplicationFactor)
 
 func validateBlendRewardsParams*(params: BlendRewardsParams) =
-  ## The token evaluation needs a positive expected message count and a
-  ## nonzero network floor (spec parameter validity, ``C * beta_C > 0``).
+  ## The token evaluation needs a positive expected message count (spec
+  ## parameter validity, ``C * beta_C > 0``).
   # A zero here reaches a zero digest width, which BLAKE2b cannot produce;
   # failing at init beats a degenerate lottery at an epoch boundary.
   doAssert params.roundsPerEpoch > 0, "rounds_per_epoch must be positive"

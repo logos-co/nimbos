@@ -154,6 +154,8 @@ proc parseDeploymentSettings*(
 
 func validateEra(eras: EraSchedule, n: int): Result[void, string] =
   ## The checks of one era that `validate` of the record does not make.
+  # lips PR #599 (not merged) makes the first three checks rules of the era
+  # record: https://github.com/logos-co/logos-lips/pull/599
   template c: CryptarchiaParameters = eras.parameters(n).cryptarchia
   template blend: BlendParameters = eras.parameters(n).blend
   template need(cond: bool, msg: string) =
@@ -161,6 +163,7 @@ func validateEra(eras: EraSchedule, n: int): Result[void, string] =
       return err("deployment-settings: eras: entry " & $n & ": " & msg)
   # Proof of Work, Parameters: "F < P". P - F is a divisor of the floor.
   # https://github.com/logos-co/logos-lips/blob/a35a3dca7bf1c7f134e3bbc8d2d057965c4bdb3d/docs/blockchain/raw/proof-of-work.md#parameters
+  # The spec states this only in a code comment.
   need(c.emaSmoothingFactor < c.emaSmoothingPrecision,
     "ema_smoothing_factor must be below ema_smoothing_precision")
   # Proof of Work, Parameters: REWARD_TARGET_CAP is above REWARD_TARGET_FLOOR
@@ -176,26 +179,30 @@ func validateEra(eras: EraSchedule, n: int): Result[void, string] =
   # This release has lottery constants only for some `f`.
   need(isSupportedLotteryF(c.slotActivationCoeff),
     "slot_activation_coeff has no lottery constants in this release")
-  # The quota circuit compares 20-bit integers, so this release cannot run an
-  # era whose leader quota `β · (1 + R_D)` is 2^20 or more.
+  # Proof of Quota: "a quota may be at most 2^20 - 1". No rule of the era
+  # record states this bound, so this release checks it at load.
+  # https://github.com/logos-co/logos-lips/blob/a35a3dca7bf1c7f134e3bbc8d2d057965c4bdb3d/docs/blockchain/raw/proof-of-quota.md#constraints
   need(
     blend.numBlendLayers.u128 * (blend.dataReplicationFactor.u128 + 1.u128) <
       MaxCircuitQuota.u128,
     "the leader quota num_blend_layers * (1 + data_replication_factor) " &
       "must be below 2^20 in this release")
-  # Proof of Work, Parameters, a proposed revision (logos-lips#551):
   # "EPOCH_POW_DISTRIBUTION_RATE_NUM must be at most
-  # EPOCH_POW_DISTRIBUTION_RATE_DEN". The reward is then at most the pool.
+  # EPOCH_POW_DISTRIBUTION_RATE_DEN", from lips PR #551 (not merged). The
+  # reward is then at most the pool.
+  # https://github.com/logos-co/logos-lips/pull/551
   need(c.rateNum <= c.rateDen, "rate_num must be at most rate_den")
   # The reward per claim is computed in 128 bits. The three factors of the
-  # divisor are `uint64`, so their product can need 192 bits.
+  # divisor are `uint64`, so their product can need 192 bits. No spec rule
+  # bounds this product. This release refuses the era at load.
   need(
     c.rateDen.u256 * c.targetClaimsPerBlock.u256 *
       eras.expectedBlocksPerEpoch(n).u256 <= stuint(high(UInt128), 256),
     "rate_den * target_claims_per_block * expected blocks per epoch " &
       "must fit 128 bits")
   # An `inactivity_period` below the snapshot delay excludes every
-  # declaration.
+  # declaration. The spec permits such a value, and no spec rule requires
+  # this check. This release refuses it at load.
   need(c.serviceParams[ServiceType.bn] >= SnapshotFinalizationDelay,
     "the inactivity_period of BN must be at least 2")
   ok()
@@ -205,7 +212,9 @@ func validateDeploymentSettings*(ds: DeploymentSettings): Result[void, string] =
     if not cond:
       return err(msg)
   # The ledger reads only era 0 until the rules across eras exist. A release
-  # that does not implement the rules of an era halts.
+  # that does not implement the rules of an era halts. The spec halts only
+  # for the eras from the latest immutable block to the era in force. This
+  # release refuses every schedule of more than one era.
   # https://github.com/logos-co/logos-lips/blob/a35a3dca7bf1c7f134e3bbc8d2d057965c4bdb3d/docs/blockchain/raw/bedrock-eras.md#era-of-chain-data
   need(ds.eras.len == 1,
     "deployment-settings: eras: this release supports only one era")

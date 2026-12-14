@@ -14,8 +14,8 @@ from ../core/utils import Ratio
 export Ratio
 
 # https://github.com/logos-co/logos-lips/blob/a35a3dca7bf1c7f134e3bbc8d2d057965c4bdb3d/docs/blockchain/raw/cryptarchia-total-stake-inference.md#algorithm
-# The link is to Total Stake Inference 1.2.0. This code follows 1.3.0 of
-# lips PR #529, which is not merged:
+# The link is to Total Stake Inference 1.2.0. This code follows the change
+# of lips PR #529, which is not merged:
 # https://github.com/logos-co/logos-lips/pull/529
 func total_stake_inference*(
     totalStakeEstimate: uint64,

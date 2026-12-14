@@ -158,6 +158,7 @@ const
   # The 440 bytes of `interopRecord`, in lowercase hex. They come from the
   # `encode` pseudocode of Bedrock Eras, run in Python with the change of
   # lips PR #529 (`learning_rate` as a ratio), not from `encode`.
+  # https://github.com/logos-co/logos-lips/pull/529
   # `learning_rate` is 38/76, not reduced, so the vector also shows that a
   # ratio is encoded as given.
   interopRecordHex* =

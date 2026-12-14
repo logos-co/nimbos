@@ -43,6 +43,8 @@ eras:
       slot_activation_coeff:
         numerator: 1
         denominator: 20
+      # A ratio, from lips PR #529 (not merged):
+      # https://github.com/logos-co/logos-lips/pull/529
       learning_rate:
         numerator: 1
         denominator: 2
@@ -53,7 +55,7 @@ eras:
       pow_config:
         blend:
           base_difficulty: 19
-          # The node uses 512 until it reads this field.
+          # The spec value is 130. The node uses 512 until it reads this field.
           target_transactions_per_block: 130
           max_step: 2
           damping_num: 1

@@ -20,7 +20,8 @@ const
   testF = Ratio(num: 1, den: 2)
 
 # The expected values of the tests below are the result of the Total Stake
-# Inference 1.3.0 pseudocode (lips PR #529), run in Python.
+# Inference pseudocode with the change of lips PR #529, run in Python.
+# https://github.com/logos-co/logos-lips/pull/529
 suite "ledger/stake_inference":
   test "zero density collapses the estimate to the floor":
     check total_stake_inference(1000, 0, testPeriod, testBeta, testF) == 1

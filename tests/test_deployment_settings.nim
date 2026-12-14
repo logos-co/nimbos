@@ -70,6 +70,7 @@ suite "deployment-settings":
   # Fails when a value of the era-0 record in the canonical file changes.
   # The digest comes from the encoding of Bedrock Eras with the change of
   # lips PR #529, run in Python with `hashlib.blake2b`, not from this code.
+  # https://github.com/logos-co/logos-lips/pull/529
   test "the era-0 record of the canonical file has the pinned era digest":
     check era_digest(0, canonical.eras.parameters(0).encode).toHex ==
       "f102d0a06f949d1bf21e921f4fba9d2735beb58e47d378bac96ced8efefe490a"

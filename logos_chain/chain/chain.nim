@@ -169,6 +169,7 @@ proc init*(
 
 proc currentWallclockSlot*(chain: Chain): SlotNumber =
   ## Slot containing the current time. Slot 0 before genesis.
+  # The spec defines `slot_of_time` only from genesis on.
   chain.ledger.config.eras.slot_of_time(chain.wallclock()).get(0)
 
 proc readdBranchTxs(chain: var Chain, fromId, toId: BlockId) =
