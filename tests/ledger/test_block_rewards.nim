@@ -12,11 +12,11 @@ import
   unittest2,
   ../../logos_chain/core/era/parameters,
   ../../logos_chain/core/mantle/[gas, primitives],
-  ../../logos_chain/ledger/[balance, block_rewards, types],
-  ../core/era/era_test_records
+  ../../logos_chain/ledger/[balance, block_rewards, types]
 
-const specRewards = validRecord.blockRewards
-  ## The values of the integer formulation of the spec.
+# The block rewards of the test record hold the values of the integer
+# formulation of the spec.
+from ./test_helpers import testBlockRewards
 
 template checkReward(
     totalStake: uint64,
@@ -24,7 +24,7 @@ template checkReward(
     lastBurnedFee: GasCost,
     expectedLeader, expectedBlend: Value,
 ) =
-  let r = block_reward(totalStake, sumFees, lastBurnedFee, specRewards)
+  let r = block_reward(totalStake, sumFees, lastBurnedFee, testBlockRewards)
   check:
     r.leader == expectedLeader
     r.blend == expectedBlend

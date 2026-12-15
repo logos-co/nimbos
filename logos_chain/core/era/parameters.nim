@@ -152,10 +152,7 @@ const
   MaxBlendBaseShift = 237'u32
     ## The largest `base_difficulty` that gives a base of at least 2^16.
 
-# lips PR #599 (not merged) bounds `BLEND_DAMPING_DEN` and
-# `BLEND_DIFFICULTY_BASE`: https://github.com/logos-co/logos-lips/pull/599
-# The base is ⌊p / 2^j⌋, with `j` the field `base_difficulty`. The bound
-# "at least 2^16" gives the largest `j`.
+# `j` is the field `base_difficulty`; the base is ⌊p / 2^j⌋.
 static:
   doAssert Bn254POrder shr int(MaxBlendBaseShift) >= 1.u256 shl 16
   doAssert Bn254POrder shr int(MaxBlendBaseShift + 1) < 1.u256 shl 16
