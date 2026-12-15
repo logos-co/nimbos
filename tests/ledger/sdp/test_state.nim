@@ -18,6 +18,8 @@ import
   ../../../logos_chain/ledger/sdp/state,
   ../../../logos_chain/zk/poseidon2/hasher
 
+from std/strutils import repeat
+
 suite "ledger/sdp/state":
   test "validateLocator accepts valid locator and rejects oversized ones":
     let good = MultiAddress.init("/ip4/127.0.0.1/tcp/30303").tryGet()
@@ -25,10 +27,8 @@ suite "ledger/sdp/state":
       isValidLocator(good)
       MultiAddress.init("not-a-multiaddr").isErr
 
-    var longMaStr = "/ip4/127.0.0.1/tcp/30303"
-    while MultiAddress.init(longMaStr).tryGet().data().buffer.len <= MaxLocatorMultiaddrBytes:
-      longMaStr &= "/ip4/1.1.1.1"
-    let tooLong = MultiAddress.init(longMaStr).tryGet()
+    let tooLong = MultiAddress.init(
+      "/dns4/" & repeat('a', MaxLocatorMultiaddrBytes) & "/tcp/30303").tryGet()
     check not isValidLocator(tooLong)
 
   func seedNoteId(seed: byte): NoteId =
