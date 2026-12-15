@@ -9,11 +9,17 @@
 ## Spec: [Block Construction, Validation and Execution v1.3.0](https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/bedrock-v1.1-block-construction.md)
 ## Spec: [Execution Market v1.2.0](https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/execution-market.md)
 
+# The links in this file are to Block Construction 1.3.0 and the documents
+# of the same commit, the version that this code follows. Block Construction
+# 1.6.0 removes `bedrock_version` and changes the header, and this code does
+# not follow it yet: https://github.com/logos-co/nimbos/issues/316
+
 {.push raises: [], gcsafe.}
 
 import
   std/[sequtils, tables],
   chronicles,
+  ../core/era/schedule,
   ../core/types,
   ../ledger/ledger,
   ../mempool
@@ -43,7 +49,11 @@ proc selectProposalReferences*(
     consecutiveMisses = 0
     toEvict: seq[Hash32]
 
-  let epoch = workingLedger.epochs.activeEpoch.epoch
+  # The gas profile and `G_max` come from the era of the slot of the block.
+  let
+    epoch = workingLedger.epochs.activeEpoch.epoch
+    era = cfg.eras.era_of_slot(currentSlot)
+  template record: EraParameters = cfg.eras.parameters(era)
 
   for hash in m.queue:
     if refs.len >= maxTxs:
@@ -61,7 +71,7 @@ proc selectProposalReferences*(
           item.byteSize = Opt.some(sz)
           sz
         execGas = item.execGas.valueOr:
-          let eg = txExecutionGas(item.tx).valueOr:
+          let eg = txExecutionGas(item.tx, record.gasProfile).valueOr:
             continue
           item.execGas = Opt.some(eg)
           eg
@@ -69,7 +79,7 @@ proc selectProposalReferences*(
           continue
 
       if cumulativeBytes + txBytes > maxBytes or
-          nextExecutionGas > MAX_EXECUTION_GAS_PER_BLOCK:
+          nextExecutionGas > record.executionMarket.maxGasPerBlock:
         inc consecutiveMisses
         if consecutiveMisses >= MaxConsecutiveCandidateMisses:
           break

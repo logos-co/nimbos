@@ -27,13 +27,21 @@ from ./sdp/test_helpers import testSdpRegistry
 from ../../logos_chain/core/types import blockId, createGenesisHeader
 from ../testutil import testValidGenesisTx
 
-func testEraRecord(): EraParameters =
+func testEraRecord*(): EraParameters =
   ## A valid era record with phases 3/3/4 over ⌊k/f⌋ = 10 (k = 1,
   ## f = 1/10), so an epoch is 100 slots. The learning rate is 1.
+  # The gas profile holds the values of the Gas Determination table, so the
+  # gas of each test transaction does not depend on the deployment.
   var record = validRecord
   record.cryptarchia.securityParam = 1
   record.cryptarchia.slotActivationCoeff = Ratio(num: 1, den: 10)
   record.cryptarchia.learningRate = Ratio(num: 1, den: 1)
+  record.gasProfile.channelConfig = 59
+  record.gasProfile.channelInscribe = 59
+  record.gasProfile.channelWithdraw = 59
+  record.gasProfile.channelTransfer = 59
+  record.gasProfile.sdpDeclare = 649
+  record.gasProfile.claimPowReward = 590
   record
 
 func testEras*(): EraSchedule =
@@ -54,6 +62,8 @@ func twoEras*(): EraSchedule =
     default(BlockId), 0).expect("valid records")
 
 const
+  testGasProfile* = testEraRecord().gasProfile
+    ## The gas profile of `testLedgerConfig`: the Gas Determination values.
   # f = 1/10 keeps the lottery-constants lookup satisfied (standalone entry);
   # no faucet, so total stake is the plain UTXO sum.
   testLedgerConfig* = LedgerConfig(
@@ -74,6 +84,13 @@ const
       emaSmoothingPrecision: stuint(10, 512),
       targetClaimsPerBlock: stuint(10, 512),
       window: 50)) # shorter than the 100-slot test epoch
+
+func testLedgerConfigOf*(record: EraParameters): LedgerConfig =
+  ## `testLedgerConfig` with `record` as the record of its one era.
+  var cfg = testLedgerConfig
+  cfg.eras = EraSchedule.init(
+    [(EpochNumber(0), record)], default(BlockId), 0).expect("valid record")
+  cfg
 
 func fe*(n: uint64): FieldElement =
   ## Small-integer field element for test vectors.

@@ -4,7 +4,7 @@
 # digest:
 # - cryptarchia.pow_config.blend: all fields
 # - cryptarchia: max_uncles, max_transactions, max_transactions_size,
-#   execution_market, storage_market, block_rewards, gas_profile
+#   block_rewards
 # - cryptarchia.sdp_config.service_params: all service types other than bn
 # - blend: the fields that are not in the list below
 # - mempool: all fields
