@@ -9,46 +9,38 @@
 
 import stint
 
-from ../core/utils import NonNegativeRatio
+from ../core/utils import Ratio
 
-export NonNegativeRatio
+export Ratio
 
-const
-  Precision = 1000'u64 ## fixed-point scale — spec-pinned
-  One128 = 1'u64.i128
-  MaxUint64128 = uint64.high.i128
-
-func fixedPoint*(r: NonNegativeRatio): uint64 =
-  ## `truncate(r × Precision)` computed exactly in integers.
-  doAssert r.den > 0
-  let scaled = r.num.u128 * Precision.u128 div r.den.u128
-  doAssert scaled <= uint64.high.u128, "fixed-point value exceeds uint64"
-  scaled.truncate(uint64)
-
-# https://github.com/logos-co/logos-lips/blob/709cf7f1662affa6efa094e2fb066e9b530b5aaa/docs/blockchain/raw/cryptarchia-total-stake-inference.md#algorithm
+# https://github.com/logos-co/logos-lips/blob/a35a3dca7bf1c7f134e3bbc8d2d057965c4bdb3d/docs/blockchain/raw/cryptarchia-total-stake-inference.md#algorithm
+# The link is to Total Stake Inference 1.2.0. This code follows the change
+# of lips PR #529, which is not merged:
+# https://github.com/logos-co/logos-lips/pull/529
 func total_stake_inference*(
     totalStakeEstimate: uint64,
     measuredDensity: uint64,
     period: uint64,
-    beta: uint64,
-    slotActivationCoeff: uint64,
+    beta: Ratio,
+    f: Ratio,
 ): uint64 =
   ## Next-epoch total-stake estimate from the observed block density.
-  ## `beta` and `slotActivationCoeff` are `fixedPoint` scalars. Floors at 1.
-  doAssert period > 0
-  doAssert slotActivationCoeff > 0
+  # numerator = tse × ((β.den − β.num)·f.num·PERIOD + β.num·f.den·measured)
+  # denominator = β.den·f.num·PERIOD
+  # The result is ⌊numerator / denominator⌋, clamped to [1, 2^64 − 1]. For
+  # β above 1 the numerator can be negative. The code keeps the positive and
+  # the negative terms apart in unsigned 256-bit integers, and a numerator
+  # of 0 or less gives 1. Each value is below 2^193.
   let
-    precisionP = Precision.i128
-    tseP = totalStakeEstimate.i128 * precisionP
-    measuredP = measuredDensity.i128 * precisionP
-    expectedP = period.i128 * slotActivationCoeff.i128
-    errorP = tseP * (expectedP - measuredP) div expectedP
-    correctionP = beta.i128 * errorP div precisionP
-    newEstimateP = (tseP - correctionP) div precisionP
-  if newEstimateP < One128:
-    1'u64
-  else:
-    doAssert newEstimateP <= MaxUint64128, "total stake exceeds uint64"
-    newEstimateP.truncate(uint64)
+    fPeriod = f.num.u256 * period.u256
+    denominator = beta.den.u256 * fPeriod
+    positive = denominator +
+      (uint64(beta.num) * f.den).u256 * measuredDensity.u256
+    negative = beta.num.u256 * fPeriod
+  if negative >= positive:
+    return 1
+  let estimate =
+    totalStakeEstimate.u256 * (positive - negative) div denominator
+  min(max(estimate, static(1.u256)), static(uint64.high.u256)).truncate(uint64)
 
 {.pop.}

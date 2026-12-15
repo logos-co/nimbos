@@ -27,11 +27,18 @@ suite "fork_choice_lifecycle":
       b1 = childBlock(genesisBlk.header, gid, SlotNumber(1), [])
       id1 = blockId(b1.header)
       b2 = childBlock(b1.header, id1, SlotNumber(2), [])
-      nowUnix = nowWallclockSeconds()
+      # The lifecycle and the saved state read this one fixed time, so the
+      # result does not change with the real time. Case 5 saves the time
+      # `nowUnix - graceSecs - 10`, which is 2000 - 1200 - 10 = 790. The
+      # value must be more than 1210, or the unsigned subtraction wraps.
+      # 2000 is a round value above that minimum.
+      nowUnix = 2000'u64
+      clock: WallclockFn = proc(): WallclockSeconds = nowUnix
       graceSecs = uint64(OfflineGracePeriodDuration.seconds)
 
     proc makeLoadedProcessor(): BlockProcessor =
-      var chain = initTestChain(genesisBlk, securityParam = 1'u64)
+      var chain = initTestChain(
+        genesisBlk, securityParam = 1'u64, wallclock = clock)
       doAssert chain.tryApplyBlock(b1).isOk
       doAssert chain.tryApplyBlock(b2).isOk
       BlockProcessor.new(chain)
@@ -39,7 +46,7 @@ suite "fork_choice_lifecycle":
     withTempDir(tmpDir, "test_lifecycle_restart"):
       # 1. Fresh dataDir (no saved state) -> Bootstrap
       let
-        bpCold = BlockProcessor.new(initTestChain(genesisBlk))
+        bpCold = BlockProcessor.new(initTestChain(genesisBlk, wallclock = clock))
         lcCold = ForkChoiceLifecycle.init(bpCold, tmpDir)
       check:
         not lcCold.canProposeBlocks
@@ -95,7 +102,7 @@ suite "fork_choice_lifecycle":
       check bpGenLib.consensus.forkChoiceRule == ForkChoiceRule.Bootstrap
 
       # 7. Saved non-genesis LIB absent from in-memory genesis tree -> Bootstrap
-      let bpReset = BlockProcessor.new(initTestChain(genesisBlk))
+      let bpReset = BlockProcessor.new(initTestChain(genesisBlk, wallclock = clock))
       check saveNodeState(tmpDir, nowUnix, id1).isOk
       discard ForkChoiceLifecycle.init(bpReset, tmpDir)
       check bpReset.consensus.forkChoiceRule == ForkChoiceRule.Bootstrap

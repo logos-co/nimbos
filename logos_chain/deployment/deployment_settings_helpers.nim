@@ -8,20 +8,20 @@
 {.push raises: [].}
 
 import
-  std/[math, strutils],
+  std/strutils,
   chronos,
   results,
-  stew/[assign2, byteutils],
-  yaml/[dom, loading],
+  stint,
+  stew/[assign2, base10, byteutils],
+  yaml/[dom, loading, style],
   libp2p/multiaddress,
   ../chain/genesis,
   ../core/[types, mantle/tx_types],
   ../zk/poseidon2/hasher
 
 from ../core/mantle/tx_validation import validateGenesisTxStateless
-from ../core/utils import NonNegativeRatio
 
-export genesis, chronos, NonNegativeRatio
+export genesis, chronos
 
 func yamlGetPathNode*(root: YamlNode, keys: openArray[string]): Opt[YamlNode] =
   var cur = root
@@ -67,84 +67,66 @@ func reqScalar*(root: YamlNode, path: openArray[string]): Result[string, string]
     return err("deployment-settings: missing or non-scalar " & path.join("."))
   ok(s)
 
-template reqParsed(
-    root: YamlNode,
-    path: openArray[string],
-    parse: untyped,
-    expectedType: string
-): untyped =
-  let s = ? reqScalar(root, path)
+func isDecimal(node: YamlNode): bool =
+  ## Whether `node` is a plain scalar of decimal digits with no leading zero.
+  # YAML reads a quoted scalar, and a number with a leading zero, as a
+  # string. The digit check also keeps signs, `_`, spaces and radix
+  # prefixes away from the parsers below.
+  node.kind == yScalar and node.scalarStyle == ssPlain and
+    node.content.len > 0 and node.content.allCharsInSet(Digits) and
+    (node.content.len == 1 or node.content[0] != '0')
+
+func parseDecimal*(node: YamlNode, T: type SomeUnsignedInt): Opt[T] =
+  ## `node` as a `T` when it is a plain decimal integer that fits.
+  if not node.isDecimal:
+    return Opt.none(T)
+  let v = Base10.decode(T, node.content).valueOr:
+    return Opt.none(T)
+  Opt.some(v)
+
+func parseDecimal*(node: YamlNode, T: type UInt128): Opt[UInt128] =
+  ## `node` as a `UInt128` when it is a plain decimal integer that fits.
+  const maxText = $high(UInt128)
+  let s = node.content
+  # The stint parser wraps on overflow, so compare the text first.
+  if not node.isDecimal or s.len > maxText.len or
+      (s.len == maxText.len and s > maxText):
+    return Opt.none(UInt128)
   try:
-    ok(parse(s))
+    Opt.some(parse(s, UInt128))
   except ValueError:
-    err("deployment-settings: expected " & expectedType & " at " & path.join("."))
-
-func reqInt*(root: YamlNode, path: openArray[string]): Result[int, string] =
-  reqParsed(root, path, parseInt, "integer")
-
-func reqFloat*(root: YamlNode, path: openArray[string]): Result[float, string] =
-  reqParsed(root, path, parseFloat, "float")
+    Opt.none(UInt128)
 
 func reqUInt64*(root: YamlNode, path: openArray[string]): Result[uint64, string] =
-  reqParsed(root, path, parseBiggestUInt, "non-negative integer")
+  let node = yamlGetPathNode(root, path).valueOr:
+    return err("deployment-settings: missing " & path.join("."))
+  let v = node.parseDecimal(uint64).valueOr:
+    return err(
+      "deployment-settings: expected non-negative integer at " & path.join("."))
+  ok(v)
+
+func reqUInt*(
+    root: YamlNode, path: openArray[string], T: type SomeUnsignedInt
+): Result[T, string] =
+  # A value that parses but does not fit `T` gets its own message.
+  let v = ? reqUInt64(root, path)
+  if v > uint64(high(T)):
+    return err(
+      "deployment-settings: " & path.join(".") & " exceeds " &
+      $(8 * sizeof(T)) & " bits: " & $v)
+  ok(T(v))
 
 func reqUInt32*(root: YamlNode, path: openArray[string]): Result[uint32, string] =
-  # `reqParsed` drops the message of any `ValueError` and asks for an integer
-  # again. A value that parses but does not fit 32 bits gets its own message.
-  let v = ? reqUInt64(root, path)
-  if v > uint64(high(uint32)):
-    return err(
-      "deployment-settings: " & path.join(".") & " exceeds 32 bits: " & $v)
-  ok(uint32(v))
-
-func parseDecimalRatio(s: string): NonNegativeRatio {.raises: [ValueError].} =
-  ## Exact decimal-scalar → rational conversion (`"0.5"` → 5/10, `"1"` → 1/1).
-  ## No float ever materialises, so consensus parameters parse
-  ## deterministically on every platform and toolchain.
-  let t = strip(s)
-  if t.len == 0 or t.contains({'e', 'E', '-', '+'}):
-    raise newException(ValueError, "expected a plain non-negative decimal")
-  let parts = t.split('.')
-  case parts.len
-  of 1:
-    NonNegativeRatio(num: parseBiggestUInt(parts[0]), den: 1)
-  of 2:
-    if parts[1].len == 0 or parts[1].len > 18:
-      raise newException(ValueError, "unsupported decimal precision")
-    NonNegativeRatio(
-      num: parseBiggestUInt(parts[0] & parts[1]),
-      den: 10'u64 ^ parts[1].len)
-  else:
-    raise newException(ValueError, "malformed decimal")
-
-func reqDecimalRatio*(
-    root: YamlNode, path: openArray[string]): Result[NonNegativeRatio, string] =
-  reqParsed(root, path, parseDecimalRatio, "decimal ratio")
-
-func parseSlotDurationSeconds(s: string): Duration {.raises: [ValueError].} =
-  ## ``time.slot_duration`` YAML scalar: seconds as a float (e.g. ``'1.0'``).
-  let secs = parseFloat(s)
-  nanoseconds(int64(secs * float(nanoseconds(seconds(1)))))
-
-func reqSlotDuration*(root: YamlNode, path: openArray[string]): Result[Duration, string] =
-  reqParsed(root, path, parseSlotDurationSeconds, "slot duration in seconds")
+  reqUInt(root, path, uint32)
 
 func parseByteSeqNode(node: YamlNode, path: string): Result[seq[byte], string] =
   if node.kind != ySequence:
     return err("deployment-settings: expected byte sequence at " & path)
-  var bytes: seq[byte]
+  var bytes = newSeqOfCap[byte](node.len)
   for i in 0 ..< node.len:
-    let bNode = node[i]
-    if bNode.kind != yScalar:
-      return err("deployment-settings: expected byte scalar at " & path & "[" & $i & "]")
-    let bVal =
-      try:
-        parseInt(bNode.content)
-      except ValueError:
-        return err("deployment-settings: expected byte integer at " & path & "[" & $i & "]")
-    if bVal < 0 or bVal > 255:
-      return err("deployment-settings: byte out of range at " & path & "[" & $i & "]")
-    bytes.add(byte(bVal))
+    let bVal = node[i].parseDecimal(uint8).valueOr:
+      return err("deployment-settings: expected a byte 0..255 at " & path & "[" & $i & "]")
+    bytes.add(bVal)
   ok(bytes)
 
 func parseBytesNode(node: YamlNode, path: string): Result[seq[byte], string] =
@@ -175,12 +157,9 @@ func parseFieldElementNode(node: YamlNode, path: string): Result[FieldElement, s
   ok(fe)
 
 func parseUIntNode(node: YamlNode, path: string): Result[uint64, string] =
-  if node.kind != yScalar:
-    return err("deployment-settings: expected unsigned integer scalar at " & path)
-  try:
-    ok(parseBiggestUInt(node.content).uint64)
-  except ValueError:
-    err("deployment-settings: invalid unsigned integer at " & path)
+  let v = node.parseDecimal(uint64).valueOr:
+    return err("deployment-settings: invalid unsigned integer at " & path)
+  ok(v)
 
 func parseEd25519PublicKeyNode(node: YamlNode, path: string): Result[Ed25519PublicKey, string] =
   if node.kind != yScalar:
@@ -553,15 +532,8 @@ func parseSignedMantleTxFromOpsYaml*(
 
     let opcodeNode = yamlGetPathNode(opNode, ["opcode"]).valueOr:
       return err("deployment-settings: expected scalar opcode at " & opsPathPrefix & "[" & $i & "].opcode")
-    if opcodeNode.kind != yScalar:
-      return err("deployment-settings: expected scalar opcode at " & opsPathPrefix & "[" & $i & "].opcode")
-    let opcodeVal =
-      try:
-        parseInt(opcodeNode.content)
-      except ValueError:
-        return err("deployment-settings: expected integer opcode at " & opsPathPrefix & "[" & $i & "].opcode")
-    if opcodeVal < 0 or opcodeVal > high(Opcode).int:
-      return err("deployment-settings: opcode must be >= 0 at " & opsPathPrefix & "[" & $i & "].opcode")
+    let opcodeVal = opcodeNode.parseDecimal(uint8).valueOr:
+      return err("deployment-settings: expected an opcode 0..255 at " & opsPathPrefix & "[" & $i & "].opcode")
 
     let opcodeU8 = Opcode(opcodeVal)
     if not isSupportedOpcode(opcodeU8):

@@ -1,0 +1,2 @@
+# Tests edit fixture text by "\n", and a CRLF checkout on Windows breaks them.
+* text=auto eol=lf

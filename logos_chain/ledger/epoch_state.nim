@@ -17,6 +17,8 @@ import
   ./types
 
 from stew/byteutils import toBytes
+from ../core/era/schedule import
+  epoch_of_slot, epochSchedule, nonceContributionPeriod, parametersOf
 from ../core/mantle/primitives import slotToFr
 
 export clock, types, hasher, block_density, blend_difficulty
@@ -47,7 +49,7 @@ func withLottery(
   next
 
 func withLottery(
-    state: EpochState, totalStake: uint64, f: NonNegativeRatio,
+    state: EpochState, totalStake: uint64, f: Ratio,
 ): Result[EpochState, LedgerError] =
   ## Copy of `state` with `totalStake` and freshly derived (t₀, t₁).
   let values = lottery_constants(f, totalStake).valueOr:
@@ -59,7 +61,7 @@ proc genesisEpochState*(
     nonce: FieldElement,
     root: FieldElement,
     totalStake: uint64,
-    f: NonNegativeRatio,
+    f: Ratio,
 ): Result[EpochState, LedgerError] =
   ## Seed state for epoch 0 (active) or epoch 1 (next) at chain start.
   # Epochs 0 and 1 carry the base Blend difficulty. No complete input
@@ -84,14 +86,14 @@ func updateFromLedger*(
     runningNonce: FieldElement,
     latestRoot: FieldElement,
     lastAppliedSlot: SlotNumber,
-    s: EpochSchedule,
+    eras: EraSchedule,
 ): EpochState =
   ## Chase-and-freeze of the next-epoch snapshots: each follows the running
   ## value (pre-block) while strictly before its snapshot slot, then freezes.
   var next = state
-  if lastAppliedSlot < nonceSnapshot(state.epoch, s):
+  if lastAppliedSlot < eras.nonceSnapshot(state.epoch):
     next.nonce = runningNonce
-  if lastAppliedSlot < stakeDistributionSnapshot(state.epoch, s):
+  if lastAppliedSlot < eras.stakeDistributionSnapshot(state.epoch):
     next.agedUtxoRoot = latestRoot
   next
 
@@ -112,7 +114,9 @@ proc genesisEpochTracker*(
 ): Result[EpochTracker, LedgerError] =
   ## Chain-start bookkeeping: epoch-0 and epoch-1 states both seeded from
   ## the genesis values, density window over epoch 0's first two phases.
-  let epoch0 = ?genesisEpochState(0, nonce, root, totalStake, cfg.slotActivationCoeff)
+  let epoch0 = ?genesisEpochState(
+    0, nonce, root, totalStake,
+    cfg.eras.parametersOf(0).cryptarchia.slotActivationCoeff)
   var epoch1 = epoch0
   epoch1.epoch = 1
   # Epoch 0 has no earlier epoch. The genesis nonce as the previous nonce
@@ -123,7 +127,7 @@ proc genesisEpochTracker*(
     activeEpoch: epoch0,
     nextEpoch: epoch1,
     previousNonce: nonce,
-    blockDensity: BlockDensity.init(0, cfg.epochSchedule)))
+    blockDensity: BlockDensity.init(0, cfg.eras)))
 
 func rotate(
     t: EpochTracker, newEpoch: EpochNumber, latestRoot: FieldElement,
@@ -133,15 +137,19 @@ func rotate(
   # running values when whole epochs passed without a block — nothing was
   # snapshotted then), refresh D from the observed density plus one
   # zero-density correction per skipped epoch, reseed the next snapshot.
-  let
-    period = nonceContributionPeriod(cfg.epochSchedule)
-    fFixed = fixedPoint(cfg.slotActivationCoeff)
-  var stake = total_stake_inference(
-    t.activeEpoch.totalStake, t.blockDensity.density, period,
-    cfg.learningRateFixed, fFixed)
-  for _ in (t.activeEpoch.epoch + 1) ..< newEpoch:
+  # One inference after each epoch from the active epoch to `newEpoch`. It
+  # measures with `f` and the period of the era of the measured epoch, and
+  # infers with the learning rate of the era of the next epoch. A skipped
+  # epoch has no blocks.
+  template c(epoch: EpochNumber): untyped =
+    cfg.eras.parametersOf(epoch).cryptarchia
+  var stake = t.activeEpoch.totalStake
+  for measured in t.activeEpoch.epoch ..< newEpoch:
     stake = total_stake_inference(
-      stake, 0, period, cfg.learningRateFixed, fFixed)
+      stake,
+      if measured == t.activeEpoch.epoch: t.blockDensity.density else: 0,
+      cfg.eras.epochSchedule(measured).nonceContributionPeriod,
+      c(measured + 1).learningRate, c(measured).slotActivationCoeff)
   # Blend difficulty chain: one epoch close per crossed epoch. A skipped
   # epoch reads as no load and eases the threshold one clamp step.
   # Epoch e+1's value derives from epoch e-1's closed load and epoch e's
@@ -161,7 +169,7 @@ func rotate(
   let
     seedDifficulty = compute_epoch_blend_difficulty(
       density.lastClosedOrEmpty(), promotedDifficulty)
-    values = lottery_constants(cfg.slotActivationCoeff, stake).valueOr:
+    values = lottery_constants(c(newEpoch).slotActivationCoeff, stake).valueOr:
       return err(UnsupportedLotteryF)
     promoted =
       if newEpoch == t.activeEpoch.epoch + 1:
@@ -187,7 +195,7 @@ func rotate(
     epoch: newEpoch + 1, nonce: t.nonce, agedUtxoRoot: latestRoot,
     powBlendDifficulty: seedDifficulty
   ).withLottery(stake, values)
-  next.blockDensity = BlockDensity.init(newEpoch, cfg.epochSchedule)
+  next.blockDensity = BlockDensity.init(newEpoch, cfg.eras)
   next.txDensity = density
   ok(next)
 
@@ -201,8 +209,8 @@ func advanceEpochs*(
     return err(InvalidSlot)
   var next = t
   next.nextEpoch = t.nextEpoch.updateFromLedger(
-    t.nonce, latestRoot, t.lastAppliedSlot, cfg.epochSchedule)
-  let newEpoch = slotToEpoch(slot, cfg.epochSchedule).valueOr:
+    t.nonce, latestRoot, t.lastAppliedSlot, cfg.eras)
+  let newEpoch = cfg.eras.epoch_of_slot(slot).valueOr:
     return err(InvalidSlot)
   if newEpoch > t.activeEpoch.epoch:
     next = ?next.rotate(newEpoch, latestRoot, cfg)

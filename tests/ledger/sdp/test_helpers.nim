@@ -15,7 +15,7 @@ import
   ../../../logos_chain/core/mantle/[operations, proofs, utxo],
   ../../../logos_chain/ledger/[channel_notes, utxo_store],
   ../../../logos_chain/zk/poseidon2/hasher,
-  ../../../logos_chain/deployment/deployment_settings as deploy,
+  ../../../logos_chain/core/era/parameters,
   ./test_utxo_helpers
 
 from ../../core/mantle/test_helpers import mkLocator
@@ -48,14 +48,15 @@ const testBlendLotteryParams* = BlendRewardsParams(
   minimumNetworkSize: 2,
   activityThresholdSensitivity: 0)
 
-func testSdpConfig*(): deploy.SdpConfig =
-  deploy.SdpConfig(
-    bn: deploy.BnServiceParams(inactivityPeriod: 2, epoch: 0),
-    minStake: deploy.MinStake(threshold: 100),
-  )
+func testSdpRecord*(): EraParameters =
+  ## An era record with only the SDP fields set.
+  var record: EraParameters
+  record.cryptarchia.serviceParams[ServiceType.bn] = 2
+  record.cryptarchia.minStake = 100
+  record
 
 func testSdpRegistry*(): SdpRegistry =
-  SdpRegistry.init(testSdpConfig(), testBlendRewardsParams)
+  SdpRegistry.init(testSdpRecord(), testBlendRewardsParams)
 
 let testPoqChain*: PoqChainContext =
   # Arbitrary epoch-frozen chain values. Only the real-verifier tests

@@ -236,7 +236,7 @@ jobs:
       - name: Check copyright year
         if: ${{ !cancelled() }} && github.event_name == 'pull_request'
         run: |
-          excluded_files="config.nims|\\.gitmodules"
+          excluded_files="config.nims|\\.gitmodules|\\.gitattributes"
           excluded_extensions="ans|bin|cfg|yml|yaml|json|json\\.template|md|png|service|ssz|tpl|txt|lock|nix|gitignore|envrc|sh|ps1"
 
           current_year=$(date +"%Y")
