@@ -11,6 +11,7 @@
 
 import
   ./ledger,
+  ../core/era/schedule,
   ../core/types
 
 type
@@ -270,8 +271,11 @@ proc tryInclude*(
   ?applyTxStep(
     candidate, tx, b.slot, b.cfg, totalCost, execGas, storageGas,
     nextTotals, verifyPoq, verifyZk)
+  # The rewards use the era of the slot of the block.
+  let era = b.cfg.eras.era_of_slot(b.slot)
   ?checkBlockRewards(
-    candidate, nextTotals.feeCollected, nextTotals.feeTip, b.cfg)
+    candidate, nextTotals.feeCollected, nextTotals.feeTip,
+    b.cfg.eras.parameters(era).blockRewards, b.cfg)
   let unlocked = unlockedNoteIds(tx, b.state)
   b.state = move(candidate)
   b.totals = nextTotals

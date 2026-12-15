@@ -415,7 +415,8 @@ func mandatory_fees*(
   s.mandatory_fees(execGas, txByteLen)
 
 func computeBlockRewards(
-    s: LedgerState, totalFeeCollected, totalFeeTip: GasCost, cfg: LedgerConfig,
+    s: LedgerState, totalFeeCollected, totalFeeTip: GasCost,
+    rewards: BlockRewardsParameters, cfg: LedgerConfig,
 ): Result[BlockRewardSplit, LedgerError] =
   # The pool takes a share of the collected fees. The rest is pooled for the
   # block rewards:
@@ -428,7 +429,8 @@ func computeBlockRewards(
     (blendReward, leaderShare) = block_reward(
       s.epochs.activeEpoch.totalStake,
       s.feeWindow.summedFees(s.blockNumber + 1, pooledFees),
-      pooledFees)
+      pooledFees,
+      rewards)
     leaderReward = leaderShare.checkedAdd(totalFeeTip).valueOr:
       return err(GasOverflow)
   if s.sdp.blendRewards.epochIncome.checkedAdd(blendReward).isNone or
@@ -443,25 +445,27 @@ func computeBlockRewards(
   ))
 
 func checkBlockRewards*(
-    s: LedgerState, totalFeeCollected, totalFeeTip: GasCost, cfg: LedgerConfig,
+    s: LedgerState, totalFeeCollected, totalFeeTip: GasCost,
+    rewards: BlockRewardsParameters, cfg: LedgerConfig,
 ): Result[void, LedgerError] =
-  discard ?s.computeBlockRewards(totalFeeCollected, totalFeeTip, cfg)
+  discard ?s.computeBlockRewards(totalFeeCollected, totalFeeTip, rewards, cfg)
   ok()
 
 func creditBlockRewards*(
     state: sink LedgerState, totalFeeCollected, totalFeeTip: GasCost,
-    cfg: LedgerConfig,
+    rewards: BlockRewardsParameters, cfg: LedgerConfig,
 ): Result[LedgerState, LedgerError] =
   ## Closes one block: diverts the PoW share of its fees, records the net
-  ## fee and credits the leader pool.
-  let rewards = ?state.computeBlockRewards(totalFeeCollected, totalFeeTip, cfg)
+  ## fee and credits the leader pool. `rewards` is of the era of the block.
+  let split = ?state.computeBlockRewards(
+    totalFeeCollected, totalFeeTip, rewards, cfg)
   var s = state
   s.blockNumber += 1
-  s.feeWindow.update(s.blockNumber, rewards.pooledFees)
-  s.sdp.blendRewards = ?s.sdp.blendRewards.addIncome(rewards.blendReward)
+  s.feeWindow.update(s.blockNumber, split.pooledFees)
+  s.sdp.blendRewards = ?s.sdp.blendRewards.addIncome(split.blendReward)
   s.cryptarchiaLedger.leader =
-    ?s.cryptarchiaLedger.leader.addPendingRewards(rewards.leaderReward)
-  s.pow = ?s.pow.addPendingRefill(rewards.powRefill)
+    ?s.cryptarchiaLedger.leader.addPendingRewards(split.leaderReward)
+  s.pow = ?s.pow.addPendingRefill(split.powRefill)
   ok(s)
 
 proc applyTxStep*(
@@ -513,7 +517,8 @@ proc tryApplyTxns*(
   var
     s = state
     totals: BlockTxTotals
-  # The gas profile and the market use the era of the slot of the block.
+  # The gas profile, the market and the rewards use the era of the slot of
+  # the block.
   let era = cfg.eras.era_of_slot(slot)
   template record: EraParameters = cfg.eras.parameters(era)
   for tx in txs:
@@ -522,7 +527,8 @@ proc tryApplyTxns*(
     ?applyTxStep(
       s, tx, slot, cfg, totalCost, execGas, storageGas, totals,
       verifyPoq, verifyZk)
-  s = ?s.creditBlockRewards(totals.feeCollected, totals.feeTip, cfg)
+  s = ?s.creditBlockRewards(
+    totals.feeCollected, totals.feeTip, record.blockRewards, cfg)
   s.feeMarket = s.feeMarket.updateExecutionMarket(
     totals.executionGas, record.executionMarket)
   # Per-epoch load counter driving the Blend difficulty retarget.

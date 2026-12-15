@@ -3,8 +3,7 @@
 # effect on what the node does, but it changes the era digest and the fork
 # digest:
 # - cryptarchia.pow_config.blend: all fields
-# - cryptarchia: max_uncles, max_transactions, max_transactions_size,
-#   block_rewards
+# - cryptarchia: max_uncles, max_transactions, max_transactions_size
 # - cryptarchia.sdp_config.service_params: all service types other than bn
 # - blend: the fields that are not in the list below
 # - mempool: all fields
