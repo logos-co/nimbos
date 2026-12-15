@@ -45,11 +45,10 @@ func testEraRecord*(): EraParameters =
   record.cryptarchia.targetTransactionsPerBlock = 512
   record
 
-func testEras*(): EraSchedule =
-  ## One era of `testEraRecord`, starting at time 0.
+func testEras*(record = testEraRecord()): EraSchedule =
+  ## One era of `record`, starting at time 0.
   EraSchedule.init(
-    [(EpochNumber(0), testEraRecord())], default(BlockId), 0).expect(
-      "valid record")
+    [(EpochNumber(0), record)], default(BlockId), 0).expect("valid record")
 
 func twoEras*(): EraSchedule =
   ## Era 0 of `testEraRecord`, then from epoch 2 an era with phases 1/1/8
@@ -65,6 +64,8 @@ func twoEras*(): EraSchedule =
 const
   testGasProfile* = testEraRecord().gasProfile
     ## The gas profile of `testLedgerConfig`: the Gas Determination values.
+  testBlockRewards* = testEraRecord().blockRewards
+    ## The block rewards of `testLedgerConfig`.
   # f = 1/10 keeps the lottery-constants lookup satisfied (standalone entry);
   # no faucet, so total stake is the plain UTXO sum.
   testLedgerConfig* = LedgerConfig(
@@ -89,8 +90,7 @@ const
 func testLedgerConfigOf*(record: EraParameters): LedgerConfig =
   ## `testLedgerConfig` with `record` as the record of its one era.
   var cfg = testLedgerConfig
-  cfg.eras = EraSchedule.init(
-    [(EpochNumber(0), record)], default(BlockId), 0).expect("valid record")
+  cfg.eras = testEras(record)
   cfg
 
 func fe*(n: uint64): FieldElement =

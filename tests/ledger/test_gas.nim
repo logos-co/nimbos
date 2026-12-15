@@ -118,10 +118,10 @@ suite "gas: per-operation execution gas":
   test "execution_gas is none when the channel gas times the threshold wraps":
     var profile = testGasProfile
     profile.channelConfig = 1'u64 shl 63
+    let op = defaultOpForOpcode(OpChannelConfig).get
     check:
-      execution_gas(defaultOpForOpcode(OpChannelConfig).get, 1, profile).get ==
-        Gas(1'u64 shl 63)
-      execution_gas(defaultOpForOpcode(OpChannelConfig).get, 2, profile).isNone
+      execution_gas(op, 1, profile).get == Gas(1'u64 shl 63)
+      execution_gas(op, 2, profile).isNone
 
 suite "gas: fee-market genesis state":
   test "FeeMarket.init opens both markets at price 1, counters at 0":
@@ -159,7 +159,7 @@ suite "gas: execution market update":
   test "sustained full blocks raise the base fee off its floor":
     var m = FeeMarket.init()
     for _ in 0 ..< 100:
-      m = m.updateExecutionMarket(3_193_460, testExecution)
+      m = m.updateExecutionMarket(testExecution.maxGasPerBlock, testExecution)
     check m.executionBaseFee > GasPrice(1)
 
   test "at-target block holds the base fee near its previous value":
@@ -232,8 +232,9 @@ suite "gas: storage market update":
   # weights of the latest usage and the previous usage.
   test "the storage step follows alpha and beta":
     let
-      beta = Ratio(num: 1, den: 3) # the weight of the latest usage
-      alpha = Ratio(num: 1, den: 4)
+      storage = marketRecord().storageMarket
+      beta = storage.emaSmoothingFactor # 1/3, the weight of the latest usage
+      alpha = storage.maxAdjustmentFactor # 1/4
     check:
       # (1*100 + 2*300) div 3.
       update_usage(100, 300, beta) == Gas(233)

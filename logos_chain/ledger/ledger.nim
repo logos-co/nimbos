@@ -368,9 +368,8 @@ func txExecutionGas*(
       multiplier = ? opGasMultiplier(op, proof)
       opGas = execution_gas(op, multiplier, gas).valueOr:
         return err(GasOverflow)
-      added = checkedAdd(total, opGas).valueOr:
-        return err(GasOverflow)
-    total = added
+    total = checkedAdd(total, opGas).valueOr:
+      return err(GasOverflow)
   ok(total)
 
 func mandatory_fees*(

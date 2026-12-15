@@ -48,12 +48,17 @@ proc prepareUpdateWithHeader[Id](
     ?parent.tryApplyHeader(slot, proof, [], l.config, l.leaderProofVerifier)
   l.prepareUpdate(slot, default(Hash32), afterHeader, txs)
 
-from ./test_helpers import testEraRecord, testGasProfile, testLedgerConfig
+from ./test_helpers import testBlockRewards, testGasProfile, testLedgerConfig
 
 const
   testsDir = currentSourcePath.rsplit({os.DirSep, os.AltSep}, 1)[0]
   fixtureVk = testsDir / "../fixtures/pol/verification_key.json"
-  testRewards = testEraRecord().blockRewards
+
+template credit(
+    s: LedgerState, totalFeeCollected, totalFeeTip: GasCost,
+    cfg = testLedgerConfig): untyped =
+  ## `creditBlockRewards` with the block rewards of the test record.
+  s.creditBlockRewards(totalFeeCollected, totalFeeTip, testBlockRewards, cfg)
 
 proc mkProvider(seed: byte): ProviderId =
   var bytes: array[EdPublicKeySize, byte]
@@ -713,9 +718,9 @@ suite "block rewards — per-block leader crediting":
     # fee net of the 10% PoW share: 700 - 70 = 630.
     let
       s0 = mkState([mkUtxo()])
-      s1 = s0.creditBlockRewards(
-        totalFeeCollected = GasCost(700), totalFeeTip = GasCost(250),
-        rewards = testRewards, cfg = testLedgerConfig).expect("credited")
+      s1 = s0.credit(
+        totalFeeCollected = GasCost(700), totalFeeTip = GasCost(250))
+        .expect("credited")
     check:
       s1.blockNumber == 1'u64
       s1.feeWindow.summedFees == u128(630)
@@ -743,14 +748,14 @@ suite "block rewards — per-block leader crediting":
   test "each block accrues the blend share as epoch income":
     # The same fixtures emit a blend share of 57 (60% against leader's 38).
     var s = mkState([mkUtxo()])
-    s = s.creditBlockRewards(GasCost(0), GasCost(0), testRewards, testLedgerConfig).expect("credited")
+    s = s.credit(GasCost(0), GasCost(0)).expect("credited")
     check s.sdp.blendRewards.epochIncome == 57
-    s = s.creditBlockRewards(GasCost(0), GasCost(0), testRewards, testLedgerConfig).expect("credited")
+    s = s.credit(GasCost(0), GasCost(0)).expect("credited")
     check s.sdp.blendRewards.epochIncome == 114
 
   test "a rotation without blend providers mints nothing, resets income":
     var s = mkState([mkUtxo()])
-    s = s.creditBlockRewards(GasCost(0), GasCost(0), testRewards, testLedgerConfig).expect("credited")
+    s = s.credit(GasCost(0), GasCost(0)).expect("credited")
     let utxosBefore = s.latestUtxos.len
     s = s.tryApplyHeader(100'u64, mkProof(), [], testLedgerConfig).expect("rotation")
     check s.latestUtxos.len == utxosBefore
@@ -783,7 +788,7 @@ suite "PoW reward pool":
     # shares are 396 and 595.
     let
       s0 = mkState([mkUtxo(value = 3_009_460_800'u64, pkSeed = 1)])
-      s1 = s0.creditBlockRewards(GasCost(1_000), GasCost(0), testRewards, testLedgerConfig)
+      s1 = s0.credit(GasCost(1_000), GasCost(0))
         .expect("credited")
     check:
       s1.pow.pendingRefill == 100'u64
@@ -793,13 +798,13 @@ suite "PoW reward pool":
       .expect("rotation")
     check rolled.cryptarchiaLedger.leader.leadersRewards == 360'u64
     # 19 * 10 div 100 = 1: the share rounds down, and it adds to the 100.
-    let second = s1.creditBlockRewards(GasCost(19), GasCost(0), testRewards, testLedgerConfig)
+    let second = s1.credit(GasCost(19), GasCost(0))
       .expect("credited")
     check second.pow.pendingRefill == 101'u64
     # A share of 0 switches the refill off. The full fee is pooled.
     var noShare = testLedgerConfig
     noShare.pow.powShare = 0
-    let unshared = s0.creditBlockRewards(GasCost(1_000), GasCost(0), testRewards, noShare)
+    let unshared = s0.credit(GasCost(1_000), GasCost(0), noShare)
       .expect("credited")
     check:
       unshared.pow.pendingRefill == 0'u64
@@ -807,8 +812,8 @@ suite "PoW reward pool":
 
   test "the epoch boundary moves the refill into the pool":
     let
-      s1 = mkState([mkUtxo()]).creditBlockRewards(
-        GasCost(1_000), GasCost(0), testRewards, testLedgerConfig).expect("credited")
+      s1 = mkState([mkUtxo()]).credit(GasCost(1_000), GasCost(0))
+        .expect("credited")
       next = s1.tryApplyHeader(100'u64, mkProof(), [], testLedgerConfig)
         .expect("epoch 1")
     check:
