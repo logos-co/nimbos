@@ -8,7 +8,7 @@
 {.push raises: [], gcsafe.}
 
 import
-  std/[sequtils, sets],
+  std/sequtils,
   bincode,
   chronicles,
   chronos,
@@ -234,15 +234,24 @@ type
     Accept
     Reject
 
-  ProbedDownloadStream = object
-    peer: PeerId
-    conn: Connection
-    firstBlock: Block
+  IngestKind {.pure.} = enum
+    Stop
+    InFlight
+    Applied
+
+  IngestResult = object
+    case kind: IngestKind
+    of IngestKind.Applied:
+      height: uint64
+    of IngestKind.Stop, IngestKind.InFlight:
+      discard
 
   OpenedDownloadStream = object
     peer: PeerId
     conn: Connection
+    firstBlock: Block
     firstBlockId: BlockId
+    firstIngest: IngestResult
 
 func supportsProtocol(protoBook: ProtoBook, peerId: PeerId, proto: string): bool =
   protoBook.book.withValue(peerId, protos):
@@ -256,10 +265,10 @@ proc select_peers*(syncer: Syncer): seq[PeerId] =
     # TODO: Remove protocol filter on connected peers once handshake protocol filtering lands.
     connEligible = syncer.peerProvider().filterIt(
       supportsProtocol(protoBook, it, proto))
-    connSet = connEligible.toHashSet
-    # Skip ProtoBook filtering for discovered peers: they haven't run Identify
-    # yet, and any existing entry from a prior connection may be stale.
-    discEligible = syncer.discoveredPeerProvider().filterIt(it notin connSet)
+    # Skip ProtoBook filtering for discovered peers (haven't run Identify yet;
+    # prior entries may be stale). Disjoint from connected peers by contract:
+    # discoveredPeerProvider excludes peers in the pool.
+    discEligible = syncer.discoveredPeerProvider()
   var peers = syncer.sw.rng.pick(connEligible, MaxConnectedPeersPerDownload).valueOr(@[])
   peers.add(syncer.sw.rng.pick(discEligible, MaxDiscoveredPeersPerDownload).valueOr(@[]))
   peers
@@ -290,9 +299,9 @@ proc probeDownloadPeer(
     peer: PeerId,
     framedReq: seq[byte],
     streamTimeout: Duration,
-): Future[Opt[ProbedDownloadStream]] {.async: (raises: [CancelledError]).} =
+): Future[Opt[OpenedDownloadStream]] {.async: (raises: [CancelledError]).} =
   let conn = (await openDownloadStream(syncer, peer, framedReq, streamTimeout)).valueOr:
-    return Opt.none(ProbedDownloadStream)
+    return Opt.none(OpenedDownloadStream)
   var
     keepOpen = false
     blocksRead = 0
@@ -303,21 +312,26 @@ proc probeDownloadPeer(
   while true:
     let
       blkOpt = (await readDownloadFrame(conn, peer, blocksRead, streamTimeout)).valueOr:
-        return Opt.none(ProbedDownloadStream)
+        return Opt.none(OpenedDownloadStream)
       blk = blkOpt.valueOr:
         debug "Sync download first frame had no blocks", peer, blocksRead
-        return Opt.none(ProbedDownloadStream)
+        return Opt.none(OpenedDownloadStream)
       (action, id) = classifyProbedBlock(syncer, blk, prevId, blocksRead)
     case action
     of ProbeAction.Reject:
       debug "Sync download probe rejected frame", peer, blocksRead
-      return Opt.none(ProbedDownloadStream)
+      return Opt.none(OpenedDownloadStream)
     of ProbeAction.Skip:
       prevId = id
       inc blocksRead
     of ProbeAction.Accept:
       keepOpen = true
-      return Opt.some(ProbedDownloadStream(peer: peer, conn: conn, firstBlock: blk))
+      return Opt.some(OpenedDownloadStream(
+        peer: peer,
+        conn: conn,
+        firstBlock: blk,
+        firstBlockId: id,
+      ))
 
 proc logIngestedBlock(peer: PeerId, blk: Block, id: BlockId) =
   template hdr: untyped = blk.header
@@ -336,19 +350,6 @@ proc logIngestedBlock(peer: PeerId, blk: Block, id: BlockId) =
     polProof = sbyteutils.toHex(hdr.proofOfLeadership.proof),
     polLeaderKey = sbyteutils.toHex(leaderKeyBytes),
     blockSignature = sbyteutils.toHex(blk.signature.data)
-
-type
-  IngestKind {.pure.} = enum
-    Stop
-    InFlight
-    Applied
-
-  IngestResult = object
-    case kind: IngestKind
-    of IngestKind.Applied:
-      height: uint64
-    of IngestKind.Stop, IngestKind.InFlight:
-      discard
 
 proc ingestDownloadedBlock(
     syncer: Syncer,
@@ -405,16 +406,17 @@ proc send_request_to_peers(
   while pending.len > 0:
     let done = await race(pending[0], pending.toOpenArray(1, pending.high))
     pending.keepItIf(it != done)
-    let cand = (await done).valueOr:
+    var cand = (await done).valueOr:
       continue
     var accepted = false
     try:
-      let id = blockId(cand.firstBlock.header)
-      if (await ingestDownloadedBlock(syncer, cand.peer, cand.firstBlock, id, cursorHeight)).kind ==
-          IngestKind.Stop:
+      cand.firstIngest = await ingestDownloadedBlock(
+        syncer, cand.peer, cand.firstBlock, cand.firstBlockId, cursorHeight)
+      if cand.firstIngest.kind == IngestKind.Stop:
         continue
+      reset(cand.firstBlock)
       accepted = true
-      return Opt.some(OpenedDownloadStream(peer: cand.peer, conn: cand.conn, firstBlockId: id))
+      return Opt.some(move(cand))
     finally:
       if not accepted:
         await noCancel cand.conn.reset()
@@ -430,16 +432,10 @@ proc consumeDownloadBatch(
   let peer = win.peer
   var
     id = win.firstBlockId
-    ingest =
-      block:
-        let h = syncer.consensus.blockHeight(id)
-        if h.isSome: IngestResult(kind: IngestKind.Applied, height: h.get())
-        else: IngestResult(kind: IngestKind.InFlight)
-    progressed = false
+    ingest = win.firstIngest
     blocksRead = 1
     cursorHeight = startHeight
-    prevId = id
-    lastId: BlockId
+    lastId = Opt.none(BlockId)
   defer:
     await noCancel win.conn.reset()
 
@@ -450,33 +446,29 @@ proc consumeDownloadBatch(
     of IngestKind.InFlight:
       discard
     of IngestKind.Applied:
-      progressed = true
-      lastId = id
+      lastId = Opt.some(id)
       cursorHeight = max(cursorHeight, ingest.height)
       if id == targetBlock:
         debug "Sync: target reached", peer, targetBlock = sbyteutils.toHex(targetBlock)
         return ok((id, cursorHeight))
     let
       blkOpt = (await readDownloadFrame(win.conn, peer, blocksRead, streamTimeout)).valueOr:
-        if error == DownloadFrameError.DecodeError or not progressed:
+        if error == DownloadFrameError.DecodeError:
           return err()
-        debug "Sync: stream interrupted after partial progress, continuing",
-          peer, blocksApplied = blocksRead, reason = error
-        return ok((lastId, cursorHeight))
+        Opt.none(Block)
       blk = blkOpt.valueOr:
-        if not progressed:
+        let prevLastId = lastId.valueOr:
           debug "Sync: batch made no progress", peer, blocksRead
           return err()
         info "Sync: batch applied, continuing", peer, blocksApplied = blocksRead
-        return ok((lastId, cursorHeight))
-    if blk.header.parentBlock != prevId:
+        return ok((prevLastId, cursorHeight))
+    if blk.header.parentBlock != id:
       debug "Sync: non-contiguous block stream",
         peer,
         parent = sbyteutils.toHex(blk.header.parentBlock),
-        expectedParent = sbyteutils.toHex(prevId)
+        expectedParent = sbyteutils.toHex(id)
       return err()
     id = blockId(blk.header)
-    prevId = id
     inc blocksRead
     ingest = await ingestDownloadedBlock(syncer, peer, blk, id, cursorHeight)
 

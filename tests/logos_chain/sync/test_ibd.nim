@@ -296,14 +296,13 @@ suite "sync/initial_block_download (download blocks)":
         (await queryFirstFrame(client, server.peerInfo.peerId, MaxKnownAdditionalBlocks)) == dbrBlock
         (await queryFirstFrame(client, server.peerInfo.peerId, MaxKnownAdditionalBlocks + 1)) == dbrFailure
 
-  asyncTest "select_peers caps, deduplicates, and filters ineligible peers":
+  asyncTest "select_peers caps and filters ineligible peers":
     let
       unsupported = getRandomPeerId()
       noProto = getRandomPeerId()
       connIds = @[unsupported, noProto] &
         newSeqWith(MaxConnectedPeersPerDownload + 4, getRandomPeerId())
-      discIds = @[connIds[2]] &
-        newSeqWith(MaxDiscoveredPeersPerDownload + 4, getRandomPeerId())
+      discIds = newSeqWith(MaxDiscoveredPeersPerDownload + 4, getRandomPeerId())
     withSwitches:
       let sw = startSwitch()
       for pid in connIds:
@@ -319,12 +318,8 @@ suite "sync/initial_block_download (download blocks)":
         let selected = select_peers(clientSyncer)
         check:
           selected.len == MaxConnectedPeersPerDownload + MaxDiscoveredPeersPerDownload
-          connIds[2] notin selected.toOpenArray(MaxConnectedPeersPerDownload, selected.high)
           unsupported notin selected
           noProto notin selected
-        clientSyncer.peerProvider = peerProvider(unsupported, noProto, connIds[2])
-        clientSyncer.discoveredPeerProvider = peerProvider(connIds[2])
-        check select_peers(clientSyncer) == @[connIds[2]]
 
   asyncTest "download_blocks handles discovered-only peers and fan-out edge cases":
     let
