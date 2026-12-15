@@ -14,12 +14,18 @@
 ## elements. Results stay below the field modulus, so the conversion back
 ## to a field element never reduces.
 
+# The link in this file is to Proof of Work 1.0.0, the version that this
+# code follows. In Proof of Work 1.2.0 the value carries over an epoch with
+# no block in its first `PERIOD` slots, and this code does not follow it
+# yet: https://github.com/logos-co/nimbos/issues/313
+
 {.push raises: [], gcsafe.}
 
 import
   results,
   stint,
-  ../core/crypto/types
+  ../core/crypto/types,
+  ../core/era/parameters
 
 export results
 
@@ -37,21 +43,22 @@ type
     lastClosedEpoch*: Opt[EpochLoad]
 
 const
-  # Spec §Blend Difficulty constants. TARGET_TXS_PER_BLOCK is exported
-  # for tests that state loads relative to the reference ratio.
-  TARGET_TXS_PER_BLOCK* = 512'u64
-  BLEND_DAMPING_NUM = 1 ## a, where the exponent is alpha = a / b
-  BLEND_DAMPING_DEN = 2 ## b, with 0 < a <= b
-  BLEND_MAX_STEP = 2'u64 ## max factor the threshold may move per epoch
+  BlendBits = 1536
+  # With `j >= 1` the base is below 2^(bit length of p - 1).
+  BaseBits = 8 * sizeof(Bn254POrder) - Bn254POrder.leadingZeros - 1
+  # `den` is T times the blocks of the epoch, two `uint64` values.
+  DenBits = 2 * 8 * sizeof(uint64)
 
-  # BN254 scalar-field modulus as an integer. The radicand below reaches
-  # ~2^490, so all controller arithmetic runs in 512 bits.
-  FieldModulus = StUint[512].fromHex(
-    "0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001")
-  FieldModulusMinusOne = FieldModulus - 1
-  BLEND_DIFFICULTY_BASE = FieldModulus shr 19 ## threshold at reference load
-  Zero512 = stuint(0, 512)
-  One512 = stuint(1, 512)
+# The radicand is below 2^(BaseBits b) * 2^(DenBits b), as each power is at
+# most `b`. The root search adds at most `b` bits. `previous * max_step` is
+# below 2^318.
+static:
+  doAssert (BaseBits + DenBits + 1) * int(MaxBlendDamping) <= BlendBits
+
+type BlendInt* = StUint[BlendBits]
+  ## The width of the controller arithmetic.
+
+const PMinusOne = stuint(Bn254POrder - 1.u256, BlendBits)
 
 func recordBlock*(d: sink TxDensity, txsInBlock: uint64): TxDensity =
   ## Counts one applied block and its transactions into the open epoch.
@@ -74,97 +81,69 @@ func lastClosedOrEmpty*(d: TxDensity): EpochLoad =
   d.lastClosedEpoch.valueOr:
     EpochLoad()
 
-func toU512(value: FieldElement): StUint[512] =
-  StUint[512].fromBytesLE(encodeFieldElement(value))
+func toBlendInt(value: FieldElement): BlendInt =
+  BlendInt.fromBytesLE(encodeFieldElement(value))
 
-func fromU512(value: StUint[512]): FieldElement =
+func fromBlendInt(value: BlendInt): FieldElement =
   # Callers keep the value below the modulus. The low 32 bytes carry it,
   # so the decode cannot fail.
   frFromBytesLE(value.toBytesLE().toOpenArray(0, 31)).expect(
     "value below the field modulus")
 
-let BlendDifficultyBaseFr* =
-  # The base threshold as a field element. It is the genesis value and
-  # the value for epochs 0 and 1. Reading this `let` makes callers procs.
-  fromU512(BLEND_DIFFICULTY_BASE)
+func blendBase(c: CryptarchiaParameters): BlendInt =
+  ## `BLEND_DIFFICULTY_BASE` = ⌊p / 2^j⌋, with `j` the field `base_difficulty`.
+  # `j` is in the range that `validate` permits.
+  stuint(Bn254POrder shr int(c.baseDifficulty), BlendBits)
 
-func mulChecked(a, b: StUint[512]): Opt[StUint[512]] =
-  if a.isZero or b.isZero:
-    return Opt.some(Zero512)
-  let r = a * b
-  if r div a != b:
-    return Opt.none(StUint[512])
-  Opt.some(r)
+func blendDifficultyBase*(c: CryptarchiaParameters): FieldElement =
+  ## `BLEND_DIFFICULTY_BASE` as a field element: the value of epochs 0 and 1.
+  fromBlendInt(c.blendBase)
 
-func powChecked(base: StUint[512], n: int): Opt[StUint[512]] =
-  var acc = One512
-  for _ in 0 ..< n:
-    acc = mulChecked(acc, base).valueOr:
-      return Opt.none(StUint[512])
-  Opt.some(acc)
-
-func powLeq(base: StUint[512], n: int, x: StUint[512]): bool =
-  # Overflow reads as greater. An unrepresentable power exceeds every x.
-  let acc = powChecked(base, n).valueOr:
-    return false
-  acc <= x
-
-func integer_nth_root*(x: StUint[512], n: int): StUint[512] =
+func integer_nth_root*(x: BlendInt, n: int): BlendInt =
   ## The floor of the real n-th root: the largest r with `r^n <= x`.
-  ## An approximation that could be off by one would fork the chain.
-  # Binary search seeded at 2^256, not at the bit-length seed from the
-  # spec pseudocode. For n >= 2 the root of a 512-bit value is below
-  # 2^256. Every midpoint power then stays inside 512 bits.
+  ## `x` must have at most `BlendInt.bits - n` bits, else the search bound wraps.
+  # An approximation that could be off by one would fork the chain.
+  # The search starts from the bound of the spec pseudocode. `hi^n` is
+  # above `x`, and it is below 2^(x.bitlen + n).
   doAssert n >= 1, "root degree must be positive"
-  if n == 1:
-    return x
   var
-    lo = Zero512
-    hi = One512 shl 256
-  while lo < hi - 1:
+    lo = BlendInt.zero
+    hi = BlendInt.one shl ((BlendBits - x.leadingZeros) div n + 1)
+  while lo < hi - BlendInt.one:
     let mid = (lo + hi) shr 1
-    if powLeq(mid, n, x):
+    if mid.pow(n) <= x:
       lo = mid
     else:
       hi = mid
   lo
 
 func compute_epoch_blend_difficulty*(
-    load: EpochLoad, previous: FieldElement
+    load: EpochLoad, previous: FieldElement, c: CryptarchiaParameters
 ): FieldElement =
   ## Retargets the threshold from one closed epoch's load:
   ## `d = BASE / load^alpha`, clamped to `[previous / k, previous * k]`.
-  const
-    step = stuint(BLEND_MAX_STEP, 512)
-    targetTxsPerBlock = stuint(TARGET_TXS_PER_BLOCK, 512)
-    baseTerm = powChecked(BLEND_DIFFICULTY_BASE, BLEND_DAMPING_DEN).expect(
-      "BASE^b fits 512 bits")
+  # `c` is the record of the era of the epoch that the value is for.
+  # `validate` keeps `a` at least 1 and `a + offset` at most 4, and
+  # `max_step` and `target_transactions_per_block` at least 1.
   let
-    prev = toU512(previous)
+    a = int(c.dampingNum)
+    b = a + int(c.dampingDenOffset)
+    step = stuint(c.maxStep, BlendBits)
+    prev = toBlendInt(previous)
     lo = prev div step
-    # `prev` is below 2^254, so the product fits. The modulus cap is
-    # necessary: an idle network would double past the modulus, and then
-    # every ticket would satisfy the threshold.
-    hi = min(prev * step, FieldModulusMinusOne)
+    # The modulus cap is necessary: an idle network would double past the
+    # modulus, and then every ticket would satisfy the threshold.
+    hi = min(prev * step, PMinusOne)
   if load.txs == 0:
     # No load observed. Ease as far as this epoch's clamp allows.
-    return fromU512(hi)
+    return fromBlendInt(hi)
   let
     # The load stays an exact ratio `num / den`. Only the final root is
     # floored, so the result is at most one unit from the exact value.
-    num = stuint(load.txs, 512)
-    den = mulChecked(targetTxsPerBlock, stuint(load.blocks, 512)).valueOr:
-      return fromU512(hi)
-    denTerm = powChecked(den, BLEND_DAMPING_NUM).valueOr:
-      return fromU512(hi)
-    # An overflowing radicand means the exact root exceeds the clamp
-    # ceiling.
-    radicandScaled = mulChecked(baseTerm, denTerm).valueOr:
-      return fromU512(hi)
-    # An overflowing divisor pushes the exact target below one.
-    divisor = powChecked(num, BLEND_DAMPING_NUM).valueOr:
-      return fromU512(lo)
-    radicand = radicandScaled div divisor
-  fromU512(clamp(integer_nth_root(radicand, BLEND_DAMPING_DEN), lo, hi))
+    num = stuint(load.txs, BlendBits)
+    den = stuint(c.targetTransactionsPerBlock, BlendBits) *
+      stuint(load.blocks, BlendBits)
+    radicand = c.blendBase.pow(b) * den.pow(a) div num.pow(a)
+  fromBlendInt(clamp(integer_nth_root(radicand, b), lo, hi))
 
 {.pop.}

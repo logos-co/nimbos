@@ -140,6 +140,22 @@ type
     ZeroEmissionFactorScale
     InvalidPowParameters
     ZeroMempoolTime
+    EmaFactorNotBelowPrecision
+    RewardCapOutOfRange
+    ZeroCoverTraffic
+    InvalidBlendDamping
+    BlendBaseOutOfRange
+
+const
+  MaxBlendDamping* = 4'u64
+    ## The largest `BLEND_DAMPING_DEN`, from lips PR #599 (not merged).
+  MaxBlendBaseShift = 237'u32
+    ## The largest `base_difficulty` that gives a base of at least 2^16.
+
+# `j` is the field `base_difficulty`; the base is ⌊p / 2^j⌋.
+static:
+  doAssert Bn254POrder shr int(MaxBlendBaseShift) >= 1.u256 shl 16
+  doAssert Bn254POrder shr int(MaxBlendBaseShift + 1) < 1.u256 shl 16
 
 func put(o: var seq[byte], x: SomeEndianInt) =
   o.add(x.toBytesLE)
@@ -207,6 +223,22 @@ func nonceContributionPeriod*(s: EpochSchedule): uint64 =
 
 func isProperFraction(r: Ratio): bool =
   r.num > 0 and r.num < r.den
+
+func rewardTargetCap*(c: CryptarchiaParameters): UInt256 =
+  ## `REWARD_TARGET_CAP`: the field modulus shifted right by `minimum_difficulty`.
+  if c.minimumDifficulty >= 256:
+    0.u256
+  else:
+    Bn254POrder shr int(c.minimumDifficulty)
+
+func rewardTargetFloor*(c: CryptarchiaParameters): uint64 =
+  ## `REWARD_TARGET_FLOOR`: max(1, ceil(F / (P - F))). Requires `F < P`.
+  # ceil(F / d) is (F + d - 1) div d. With d = P - F the dividend is P - 1,
+  # so no sum can overflow.
+  let
+    f = c.emaSmoothingFactor
+    p = c.emaSmoothingPrecision
+  max(1'u64, (p - 1) div (p - f))
 
 func validate*(p: EraParameters): Result[void, ParameterError] =
   ## Ok when the record meets the rules of the spec for one era.
@@ -305,6 +337,43 @@ func validate*(p: EraParameters): Result[void, ParameterError] =
       c.maxStep == 0 or c.targetTransactionsPerBlock == 0 or
       c.powShare > c.shareDen:
     return err(ParameterError.InvalidPowParameters)
+
+  # lips PR #599 (not merged) makes the five checks below rules of the era
+  # record: https://github.com/logos-co/logos-lips/pull/599
+
+  # Proof of Work, Parameters: "F < P". The pull request states it as
+  # "`EMA_SMOOTHING_FACTOR` must be below `EMA_SMOOTHING_PRECISION`."
+  # https://github.com/logos-co/logos-lips/blob/a35a3dca7bf1c7f134e3bbc8d2d057965c4bdb3d/docs/blockchain/raw/proof-of-work.md#parameters
+  # The reward floor divides by P - F, so this check comes first.
+  if c.emaSmoothingFactor >= c.emaSmoothingPrecision:
+    return err(ParameterError.EmaFactorNotBelowPrecision)
+
+  # "`REWARD_TARGET_CAP` must be above `REWARD_TARGET_FLOOR` and at most
+  # p - 1".
+  let cap = c.rewardTargetCap
+  if cap <= c.rewardTargetFloor.u256 or cap >= Bn254POrder:
+    return err(ParameterError.RewardCapOutOfRange)
+
+  # Core Quota: "The parameters must additionally satisfy C · β_max > 0."
+  # C is the rounds of an epoch times `message_frequency_per_round`. The
+  # rounds of an epoch are its slots, and the rule on `epoch_config` makes
+  # them at least 1.
+  # https://github.com/logos-co/logos-lips/blob/a35a3dca7bf1c7f134e3bbc8d2d057965c4bdb3d/docs/blockchain/raw/blend-protocol.md#core-quota
+  if p.blend.numBlendLayers == 0 or p.blend.messageFrequencyPerRound.num == 0:
+    return err(ParameterError.ZeroCoverTraffic)
+
+  # "`BLEND_DAMPING_NUM` must be at least 1, and `BLEND_DAMPING_DEN` at
+  # least `BLEND_DAMPING_NUM` and at most 4". The record holds
+  # `BLEND_DAMPING_DEN` minus `BLEND_DAMPING_NUM`. The sum is `uint64`, so
+  # it does not wrap.
+  if c.dampingNum == 0 or
+      uint64(c.dampingNum) + uint64(c.dampingDenOffset) > MaxBlendDamping:
+    return err(ParameterError.InvalidBlendDamping)
+
+  # "`BLEND_DIFFICULTY_BASE` must be at least 2^16 and at most p − 1". The
+  # base ⌊p / 2^j⌋ is at most p - 1 for `j` of 1 or more.
+  if c.baseDifficulty == 0 or c.baseDifficulty > MaxBlendBaseShift:
+    return err(ParameterError.BlendBaseOutOfRange)
 
   # "`transaction_ttl_in_seconds` and `retirement_grace_in_seconds` are at
   # least 1".
