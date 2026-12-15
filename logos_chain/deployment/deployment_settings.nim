@@ -192,9 +192,10 @@ func validateEra(eras: EraSchedule, n: int): Result[void, string] =
   # reward is then at most the pool.
   # https://github.com/logos-co/logos-lips/pull/551
   need(c.rateNum <= c.rateDen, "rate_num must be at most rate_den")
-  # The reward per claim is computed in 128 bits. The three factors of the
-  # divisor are `uint64`, so their product can need 192 bits. No spec rule
-  # bounds this product. This release refuses the era at load.
+  # lips PR #551 computes the reward in unsigned 128-bit integers. The three
+  # factors of the divisor are `uint64`, so their product can need 192 bits,
+  # and the spec does not say what occurs then. This release refuses the era
+  # at load.
   need(
     c.rateDen.u256 * c.targetClaimsPerBlock.u256 *
       eras.expectedBlocksPerEpoch(n).u256 <= stuint(high(UInt128), 256),
