@@ -7,31 +7,20 @@
 
 ## Per-block reward emission: the pooled-fee look-back window and the
 ## leader/blend split of one block's emission.
-## Spec: [Block Rewards](https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/block-rewards.md)
+## Spec: [Block Rewards v1.3.0](https://github.com/logos-co/logos-lips/blob/a35a3dca7bf1c7f134e3bbc8d2d057965c4bdb3d/docs/blockchain/raw/block-rewards.md)
 
 {.push raises: [], gcsafe.}
 
 import
   std/sequtils,
   stint,
+  ../core/era/parameters,
   ../core/mantle/[gas, primitives]
 
 const
-  # Parameter values:
-  # https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/block-rewards.md#parametrization
+  # The era record does not hold the window:
+  # https://github.com/logos-co/logos-lips/blob/a35a3dca7bf1c7f134e3bbc8d2d057965c4bdb3d/docs/blockchain/raw/block-rewards.md#parametrization
   WINDOW_SIZE = 120 ## blocks of pooled fees the emission formula looks back over
-  # Names verbatim from the spec's integer formulation:
-  # https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/block-rewards.md#float-precision-for-implementation
-  A_SCALE = u128(120_000_000)
-  FEE_AVG_NUMERATOR = u128(10_512)
-  # Not one fraction: the numerator scales the inflation branch, the
-  # denominator scales the fee-recycle branch.
-  INFLATION_NUMERATOR = u128(62_500)
-  INFLATION_DENOMINATOR = u128(657)
-  STAKE_TARGET = u128(3_000_000_000)
-  LEADER_SHARE_NUMERATOR = u128(4)
-  BLEND_SHARE_NUMERATOR = u128(6)
-  SHARE_DENOMINATOR = u128(10)
 
 type FeeWindow* = object
   ## Fees net of the PoW share, of the last `WINDOW_SIZE` applied blocks,
@@ -48,34 +37,42 @@ func summedFees*(w: FeeWindow): UInt128 =
   w.entries.foldl(a + u128(b), u128(0))
 
 func block_reward*(
-    totalStake: uint64, sumFees: UInt128, lastPooledFee: GasCost
+    totalStake: uint64, sumFees: UInt128, lastPooledFee: GasCost,
+    p: BlockRewardsParameters,
 ): tuple[blend: Value, leader: Value] =
-  ## Emission for one block, split 40/60; the caller adds tips to the leader share.
+  ## Emission for one block, split by `blend_share`; the caller adds tips to
+  ## the leader share.
+  # https://github.com/logos-co/logos-lips/blob/a35a3dca7bf1c7f134e3bbc8d2d057965c4bdb3d/docs/blockchain/raw/block-rewards.md#float-precision-for-implementation
+  # The spec uses unbounded integers. For every valid record each value
+  # below is under 2^256: `sumFees` is below 2^71, so `unclamped` is below
+  # 2^136. The reward numerator times a share numerator is below 2^192, and
+  # the denominator is below 2^128. The reward mixes
+  # `max_emission_per_block`, below 2^32, and the pooled fee, below 2^64, so
+  # it is below 2^64. Each share fraction is below 1, so each share fits
+  # `uint64` and `truncate` drops no bits. Each share truncates once, at the
+  # end; the 0-1 unit remainder is dropped.
   let
-    unclamped = STAKE_TARGET + FEE_AVG_NUMERATOR * sumFees
-    stake = u128(totalStake)
+    aScale = u256(p.emissionFactorScale)
+    unclamped =
+      u256(p.stakeTarget) + u256(p.feeAverageNumerator) * stuint(sumFees, 256)
+    stake = u256(totalStake)
     # min(max(target + fees - stake, 0), A_SCALE), compared before
-    # subtracting: UInt128 has no negative range to clamp from.
+    # subtracting: UInt256 has no negative range to clamp from.
     a =
       if stake >= unclamped:
-        u128(0)
+        0.u256
       else:
-        min(unclamped - stake, A_SCALE)
+        min(unclamped - stake, aScale)
+    inflationDen = u256(p.maxEmissionPerBlock.den)
     # Interpolates between pure inflation (a = A_SCALE) and pure fee
     # recycling (a = 0).
-    rewardNumerator = INFLATION_NUMERATOR * a +
-      INFLATION_DENOMINATOR * (A_SCALE - a) * u128(lastPooledFee)
-  const shareDenominator = INFLATION_DENOMINATOR * A_SCALE * SHARE_DENOMINATOR
-  # rewardNumerator caps at INFLATION_DENOMINATOR * A_SCALE * uint64.high
-  # (a = 0, the whole u64 range pooled), so a share fraction below one keeps
-  # each share inside uint64: the truncations cannot drop bits.
-  static:
-    doAssert LEADER_SHARE_NUMERATOR < SHARE_DENOMINATOR
-    doAssert BLEND_SHARE_NUMERATOR < SHARE_DENOMINATOR
-  # Each share truncates once, at the end; the 0-1 unit remainder is dropped.
-  (blend: (rewardNumerator * BLEND_SHARE_NUMERATOR div shareDenominator)
-     .truncate(uint64),
-   leader: (rewardNumerator * LEADER_SHARE_NUMERATOR div shareDenominator)
-     .truncate(uint64))
+    rewardNumerator = u256(p.maxEmissionPerBlock.num) * a +
+      inflationDen * (aScale - a) * u256(lastPooledFee)
+    denominator = inflationDen * aScale * u256(p.blendShare.den)
+    # `validate` makes `blend_share` a fraction strictly between 0 and 1.
+    blendNum = u256(p.blendShare.num)
+    leaderNum = u256(p.blendShare.den - p.blendShare.num)
+  (blend: (rewardNumerator * blendNum div denominator).truncate(uint64),
+   leader: (rewardNumerator * leaderNum div denominator).truncate(uint64))
 
 {.pop.}

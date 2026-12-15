@@ -401,10 +401,10 @@ func mandatory_fees*(
 
 func creditBlockRewards*(
     state: sink LedgerState, totalFeeCollected, totalFeeTip: GasCost,
-    cfg: LedgerConfig,
+    rewards: BlockRewardsParameters, cfg: LedgerConfig,
 ): Result[LedgerState, LedgerError] =
   ## Closes one block: diverts the PoW share of its fees, records the net
-  ## fee and credits the leader pool.
+  ## fee and credits the leader pool. `rewards` is of the era of the block.
   # The window write comes first: the sum the emission formula sees includes
   # this block's own net fee.
   var s = state
@@ -421,7 +421,8 @@ func creditBlockRewards*(
     (blendShare, leaderShare) = block_reward(
       s.epochs.activeEpoch.totalStake,
       s.feeWindow.summedFees,
-      pooled)
+      pooled,
+      rewards)
     leaderReward = leaderShare.checkedAdd(totalFeeTip).valueOr:
       return err(GasOverflow)
   s.sdp.blendRewards = ?s.sdp.blendRewards.addIncome(blendShare)
@@ -473,7 +474,8 @@ proc tryApplyTxns*(
     s.feeMarket.storageGasConsumedInEpoch =
       s.feeMarket.storageGasConsumedInEpoch.checkedAdd(storageGas).valueOr:
         return err(GasOverflow)
-  s = ?s.creditBlockRewards(totalFeeCollected, totalFeeTip, cfg)
+  s = ?s.creditBlockRewards(
+    totalFeeCollected, totalFeeTip, record.blockRewards, cfg)
   s.feeMarket = s.feeMarket.updateExecutionMarket(
     blockExecutionGas, record.executionMarket)
   # Per-epoch load counter driving the Blend difficulty retarget.
