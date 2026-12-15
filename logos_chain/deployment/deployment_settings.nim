@@ -24,7 +24,8 @@ import
 
 from ../core/mantle/primitives import TokenValue
 from ../core/types import blockId, createGenesisHeader
-from ../ledger/sdp/blend_rewards import MaxCircuitQuota, coreQuota
+from ../ledger/sdp/blend_rewards import MaxCircuitQuota
+from ../ledger/sdp/blend_token import coreQuota
 from ../ledger/sdp/state import SnapshotFinalizationDelay
 from ../zk/pol_lottery import isSupportedLotteryF
 
@@ -154,9 +155,10 @@ func validateEra(eras: EraSchedule, n: int): Result[void, string] =
       MaxCircuitQuota.u128,
     "the leader quota num_blend_layers * (1 + data_replication_factor) " &
       "must be below 2^20 in this release")
-  # The same bound holds for the core quota. Blend stops below the minimal
-  # network size, so the largest core quota is at the smallest permitted
-  # network size, which is at least 1:
+  # The same bound holds for the core quota. "If the number of core nodes is
+  # below the minimum number of nodes (Minimal Network Size), then stop and
+  # use regular broadcasting." Thus the largest core quota is at the smallest
+  # permitted network size, which is at least 1:
   # https://github.com/logos-co/logos-lips/blob/a35a3dca7bf1c7f134e3bbc8d2d057965c4bdb3d/docs/blockchain/raw/blend-protocol.md#core-network
   let largestCoreQuota = coreQuota(
       eras.epoch_length(n), blend.messageFrequencyPerRound,

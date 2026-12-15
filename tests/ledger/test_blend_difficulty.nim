@@ -23,6 +23,9 @@ const
   testCryptarchia = testEraRecord().cryptarchia
   targetTxs = testCryptarchia.targetTransactionsPerBlock
 
+template retarget(load, prev: untyped): untyped =
+  compute_epoch_blend_difficulty(load, prev, testCryptarchia)
+
 func fieldElement(decimal: string): FieldElement =
   frFromDecimal(decimal).expect("below the field modulus")
 
@@ -67,29 +70,23 @@ suite "ledger/blend_difficulty — retarget controller":
   let base = blendDifficultyBase(testCryptarchia)
 
   test "the reference load sits at the baseline":
-    check compute_epoch_blend_difficulty(
-      EpochLoad(blocks: 7, txs: 7 * targetTxs), base, testCryptarchia) == base
+    check retarget(EpochLoad(blocks: 7, txs: 7 * targetTxs), base) == base
 
   test "no load eases as far as the clamp allows":
     # 2 * base stays below the modulus, so the field addition below is
     # the integer doubling.
-    check compute_epoch_blend_difficulty(
-      EpochLoad(txs: 0), base, testCryptarchia) == base + base
+    check retarget(EpochLoad(txs: 0), base) == base + base
 
   test "a quarter of the reference load hits the upward clamp":
     # target = base * 2 exactly, which is the clamp ceiling.
-    check compute_epoch_blend_difficulty(
-      EpochLoad(blocks: 4, txs: targetTxs), base, testCryptarchia) ==
-      base + base
+    check retarget(EpochLoad(blocks: 4, txs: targetTxs), base) == base + base
 
   test "heavy load hits the downward clamp":
     # Load ratio 4 gives target = base div 2 = the clamp floor exactly;
     # ratio 16 gives base div 4, clamped up to the same floor.
     let
-      atFloor = compute_epoch_blend_difficulty(
-        EpochLoad(blocks: 1, txs: 4 * targetTxs), base, testCryptarchia)
-      clamped = compute_epoch_blend_difficulty(
-        EpochLoad(blocks: 1, txs: 16 * targetTxs), base, testCryptarchia)
+      atFloor = retarget(EpochLoad(blocks: 1, txs: 4 * targetTxs), base)
+      clamped = retarget(EpochLoad(blocks: 1, txs: 16 * targetTxs), base)
     check:
       atFloor == clamped
       atFloor != base
@@ -97,8 +94,7 @@ suite "ledger/blend_difficulty — retarget controller":
   test "the result is capped below the field modulus":
     let previous = frFromBytesLE((Bn254POrder - 1.u256).toBytesLE()).expect(
       "below the field modulus")
-    check compute_epoch_blend_difficulty(
-      EpochLoad(txs: 0), previous, testCryptarchia) == previous
+    check retarget(EpochLoad(txs: 0), previous) == previous
 
   # Fails when the exponent is fixed at 1/2: alpha = 1/3 here. The base
   # cubed does not fit 512 bits.
@@ -176,8 +172,7 @@ suite "ledger/blend_difficulty — epoch timing":
       advanced.activeEpoch.epoch == 1
       advanced.activeEpoch.powBlendDifficulty == base
       advanced.nextEpoch.powBlendDifficulty ==
-        compute_epoch_blend_difficulty(
-          EpochLoad(blocks: 2, txs: 1400), base, testCryptarchia)
+        retarget(EpochLoad(blocks: 2, txs: 1400), base)
       advanced.txDensity.lastClosedOrEmpty() ==
         EpochLoad(blocks: 2, txs: 1400)
       advanced.txDensity.currentEpoch == EpochLoad()
@@ -189,14 +184,13 @@ suite "ledger/blend_difficulty — epoch timing":
     let
       advanced = t.advanceEpochs(305, fe(9), testLedgerConfig).expect(
         "advance to epoch 3")
-      d2 = compute_epoch_blend_difficulty(
-        EpochLoad(blocks: 1, txs: 50), base, testCryptarchia)
-      d3 = compute_epoch_blend_difficulty(EpochLoad(), d2, testCryptarchia)
+      d2 = retarget(EpochLoad(blocks: 1, txs: 50), base)
+      d3 = retarget(EpochLoad(), d2)
     check:
       advanced.activeEpoch.epoch == 3
       advanced.activeEpoch.powBlendDifficulty == d3
       advanced.nextEpoch.powBlendDifficulty ==
-        compute_epoch_blend_difficulty(EpochLoad(), d3, testCryptarchia)
+        retarget(EpochLoad(), d3)
       advanced.txDensity.lastClosedOrEmpty() == EpochLoad()
 
   # Fails when the rotation reads a fixed reference load: with 512 the

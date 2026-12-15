@@ -92,7 +92,7 @@ func fromBlendInt(value: BlendInt): FieldElement =
 
 func blendBase(c: CryptarchiaParameters): BlendInt =
   ## `BLEND_DIFFICULTY_BASE` = ⌊p / 2^j⌋, with `j` the field `base_difficulty`.
-  # `validate` keeps `j` in 1..237.
+  # `j` is in the range that `validate` permits.
   stuint(Bn254POrder shr int(c.baseDifficulty), BlendBits)
 
 func blendDifficultyBase*(c: CryptarchiaParameters): FieldElement =

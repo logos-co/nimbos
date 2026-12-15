@@ -17,9 +17,9 @@ import
   ./types
 
 from stew/byteutils import toBytes
+from ../core/era/parameters import CryptarchiaParameters
 from ../core/era/schedule import
-  CryptarchiaParameters, epoch_of_slot, epochSchedule, nonceContributionPeriod,
-  parametersOf
+  epoch_of_slot, epochSchedule, nonceContributionPeriod, parametersOf
 from ../core/mantle/primitives import slotToFr
 
 export clock, types, hasher, block_density, blend_difficulty
