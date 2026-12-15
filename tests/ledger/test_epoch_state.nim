@@ -10,14 +10,21 @@
 
 import
   unittest2,
+  ../../logos_chain/core/era/parameters,
   ../../logos_chain/ledger/epoch_state,
   ./test_helpers
 
-const mainnetF = Ratio(num: 1, den: 30)
+func withF(f: Ratio): CryptarchiaParameters =
+  ## The cryptarchia section of the test record, with the coefficient `f`.
+  var c = testEraRecord().cryptarchia
+  c.slotActivationCoeff = f
+  c
+
+const mainnet = withF(Ratio(num: 1, den: 30))
 
 suite "ledger/epoch_state":
   test "genesis ctor seeds nonce, root, stake and lottery":
-    let state = genesisEpochState(0, fe(7), fe(9), 1000, mainnetF).expect(
+    let state = genesisEpochState(0, fe(7), fe(9), 1000, mainnet).expect(
       "supported f")
     check:
       state.epoch == 0
@@ -29,7 +36,7 @@ suite "ledger/epoch_state":
 
   test "genesis ctor rejects an unsupported f":
     check genesisEpochState(
-      0, fe(7), fe(9), 1000, Ratio(num: 2, den: 30)).isErr
+      0, fe(7), fe(9), 1000, withF(Ratio(num: 2, den: 30))).isErr
 
   test "nonce chain is deterministic and input-sensitive":
     let base = accumulateNonce(fe(1), fe(2), 5)
@@ -51,7 +58,7 @@ suite "ledger/epoch_state":
 
   test "chase-and-freeze against the nonce snapshot":
     # Epoch 2: nonce snapshot at slot 160, stake snapshot at slot 100.
-    var state = genesisEpochState(0, fe(1), fe(1), 1000, mainnetF).expect(
+    var state = genesisEpochState(0, fe(1), fe(1), 1000, mainnet).expect(
       "supported f")
     state.epoch = 2
     let
@@ -67,7 +74,7 @@ suite "ledger/epoch_state":
       frozen.agedUtxoRoot == fe(1)
 
   test "epoch 1 aged root never chases (snapshot is slot 0)":
-    let state = genesisEpochState(1, fe(1), fe(9), 1000, mainnetF).expect(
+    let state = genesisEpochState(1, fe(1), fe(9), 1000, mainnet).expect(
       "supported f")
     let updated = state.updateFromLedger(
       fe(11), fe(22), 5, testLedgerConfig.eras)

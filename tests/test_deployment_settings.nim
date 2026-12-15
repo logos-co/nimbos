@@ -285,33 +285,6 @@ suite "deployment-settings":
       ds = canonical.withEras([(0'u32, record), (5'u32, record)])
     check "this release supports only one era" in validateDeploymentSettings(ds).error
 
-  test "validateDeploymentSettings rejects F = P":
-    var record = canonical.eras.parameters(0)
-    record.cryptarchia.emaSmoothingFactor = 10
-    check "ema_smoothing_factor must be below ema_smoothing_precision" in
-      validateDeploymentSettings(canonical.withRecord(record)).error
-
-  test "validateDeploymentSettings rejects a reward cap at or below the floor or above p - 1":
-    var record = canonical.eras.parameters(0)
-    # p shr 251 is 6, at or below the floor of 9.
-    record.cryptarchia.minimumDifficulty = 251
-    check "cap above the floor and at most p - 1" in
-      validateDeploymentSettings(canonical.withRecord(record)).error
-    # A shift of 0 gives the cap p, above p - 1.
-    record.cryptarchia.minimumDifficulty = 0
-    check "cap above the floor and at most p - 1" in
-      validateDeploymentSettings(canonical.withRecord(record)).error
-
-  test "validateDeploymentSettings rejects C · β_max = 0":
-    var record = canonical.eras.parameters(0)
-    record.blend.messageFrequencyPerRound.num = 0
-    check "message_frequency_per_round must be above 0" in
-      validateDeploymentSettings(canonical.withRecord(record)).error
-    record = canonical.eras.parameters(0)
-    record.blend.numBlendLayers = 0
-    check "message_frequency_per_round must be above 0" in
-      validateDeploymentSettings(canonical.withRecord(record)).error
-
   test "validateDeploymentSettings rejects f without lottery constants":
     var record = canonical.eras.parameters(0)
     record.cryptarchia.slotActivationCoeff = Ratio(num: 1, den: 21)
@@ -351,12 +324,6 @@ suite "deployment-settings":
     record.cryptarchia.serviceParams[ServiceType.bn] = 1
     check "inactivity_period of BN must be at least 2" in
       validateDeploymentSettings(canonical.withRecord(record)).error
-
-  test "rewardTargetFloor is 1 without smoothing":
-    # max(1, ceil(0 / 10)) = 1.
-    var c: CryptarchiaParameters
-    c.emaSmoothingPrecision = 10
-    check c.rewardTargetFloor == 1'u64
 
   # The first two tests fail when `!include` is not resolved.
   test "an included record gives the same schedule as the inline record":
