@@ -26,7 +26,7 @@ export ops, utxo, utxo_store, operations, channel_notes, mkLocator
 # that can freeze a target epoch.
 const testBlendRewardsParams = BlendRewardsParams(
   roundsPerEpoch: 6000,
-  messageFrequencyPerRound: 1.0,
+  messageFrequencyPerRound: Ratio(num: 1, den: 1),
   numBlendLayers: 4,
   dataReplicationFactor: 0,
   minimumNetworkSize: 2,
@@ -38,11 +38,10 @@ const testBlendRewardsParams = BlendRewardsParams(
 # token count reaches 2^20, so chi = 21, the digest is 3 bytes, and the
 # threshold is 21 - 2 = 19 of 24 bits. An honest token fails the lottery
 # with probability ~7.7e-4. The inputs are fixed, so every outcome below
-# is deterministic and was checked at generation time. All float products
-# stay under 2^21, well inside exact double range.
+# is deterministic and was checked at generation time.
 const testBlendLotteryParams* = BlendRewardsParams(
   roundsPerEpoch: 1'u64 shl 18,
-  messageFrequencyPerRound: 1.0,
+  messageFrequencyPerRound: Ratio(num: 1, den: 1),
   numBlendLayers: 4,
   dataReplicationFactor: 0,
   minimumNetworkSize: 2,

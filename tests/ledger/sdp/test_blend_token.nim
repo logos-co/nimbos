@@ -57,18 +57,30 @@ suite "ledger/sdp/blend_token":
       tokenParams(1, high(uint64), 1).isErr
 
   test "coreQuota rounds up":
+    let half = Ratio(num: 1, den: 2)
     check:
-      # C = 100 * 0.5 = 50; 50 * 2 / 7 = 14.28... -> 15.
-      coreQuota(100, 0.5, 2, 7).expect("quota") == 15
+      # C = 100 * 1/2 = 50; 50 * 2 / 7 = 14.28... -> 15.
+      coreQuota(100, half, 2, 7).expect("quota") == 15
       # Exact division stays exact.
-      coreQuota(100, 0.5, 2, 10).expect("quota") == 10
+      coreQuota(100, half, 2, 10).expect("quota") == 10
 
   test "coreQuota rejects a quota with no uint64 image":
-    check:
-      # A frequency this large overshoots 2^64 whatever the network size.
-      coreQuota(1'u64 shl 62, 1e30, 4, 1).isErr
-      # 0 * Inf is NaN, which compares false against every bound.
-      coreQuota(0, Inf, 1, 1).isErr
+    # 2^62 * (2^32 - 1) * 4 overshoots 2^64 whatever the network size.
+    check coreQuota(1'u64 shl 62, Ratio(num: uint32.high, den: 1), 4, 1).isErr
+
+  # Fails with the float formula, which gives 857142857142857: the double
+  # nearest 2/7 is below 2/7.
+  test "coreQuota is exact where the float formula rounds down":
+    # ceil(10^15 * 2 * 3 / 7).
+    check coreQuota(
+      1_000_000_000_000_000'u64, Ratio(num: 2, den: 7), 3, 1).expect(
+        "quota") == 857_142_857_142_858'u64
+
+  # Fails with the float formula, which gives 8138124.
+  test "coreQuota is exact where the float formula rounds up":
+    # 4650356 * 7 * 3 / (3 * 4) = 8138123 exactly.
+    check coreQuota(4_650_356, Ratio(num: 7, den: 3), 3, 4).expect(
+      "quota") == 8_138_123'u64
 
   test "hammingDistance is deterministic and bounded":
     let
