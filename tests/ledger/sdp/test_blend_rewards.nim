@@ -52,8 +52,10 @@ suite "ledger/sdp/blend_rewards":
       r.epochIncome == 0
 
   test "a quota with no uint64 image sets no target, drops income":
+    # (2^64 - 1) * (2^32 - 1) * 4 / 2 is above 2^64.
     var absurdParams = testBlendLotteryParams
-    absurdParams.messageFrequencyPerRound = 1e30
+    absurdParams.roundsPerEpoch = high(uint64)
+    absurdParams.messageFrequencyPerRound = Ratio(num: uint32.high, den: 1)
     var r = BlendRewards()
     r = r.addIncome(500).expect("income")
     let (next, minted) = r.rotateEpoch(

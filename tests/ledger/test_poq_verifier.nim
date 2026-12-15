@@ -163,10 +163,10 @@ suite "ledger/poq_verifier — coreZkIdRoot":
 
 suite "ledger/poq_verifier — end-to-end activity verification":
   # Reward parameters whose derived quotas equal the core_set fixture's
-  # public inputs: core = ceil(8 * 1.0 * 4 / 2) = 16, leader = pow = 4.
+  # public inputs: core = ceil(8 * 1 * 4 / 2) = 16, leader = pow = 4.
   const fixtureParams = BlendRewardsParams(
     roundsPerEpoch: 8,
-    messageFrequencyPerRound: 1.0,
+    messageFrequencyPerRound: Ratio(num: 1, den: 1),
     numBlendLayers: 4,
     dataReplicationFactor: 0,
     minimumNetworkSize: 2,
