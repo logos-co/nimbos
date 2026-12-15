@@ -303,6 +303,18 @@ suite "deployment-settings":
     check "the leader quota" in
       validateDeploymentSettings(canonical.withRecord(record)).error
 
+  # Fails when the loader does not check the core quota. The devnet epoch is
+  # 6000 rounds, and the quota is at a network of minimum_network_size = 2.
+  test "validateDeploymentSettings rejects a core quota of 2^20 or more":
+    var record = canonical.eras.parameters(0)
+    # ceil(6000 * (2^20 - 1) * 1 / (3000 * 2)) = 2^20 - 1.
+    record.blend.messageFrequencyPerRound = Ratio(num: (1 shl 20) - 1, den: 3000)
+    check validateDeploymentSettings(canonical.withRecord(record)).isOk
+    # ceil(6000 * 2^20 * 1 / (3000 * 2)) = 2^20.
+    record.blend.messageFrequencyPerRound = Ratio(num: 1 shl 20, den: 3000)
+    check "the core quota" in
+      validateDeploymentSettings(canonical.withRecord(record)).error
+
   test "validateDeploymentSettings rejects rate_num above rate_den":
     var record = canonical.eras.parameters(0)
     record.cryptarchia.rateNum = record.cryptarchia.rateDen + 1

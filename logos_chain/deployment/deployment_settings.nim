@@ -24,7 +24,7 @@ import
 
 from ../core/mantle/primitives import TokenValue
 from ../core/types import blockId, createGenesisHeader
-from ../ledger/sdp/blend_rewards import MaxCircuitQuota
+from ../ledger/sdp/blend_rewards import MaxCircuitQuota, coreQuota
 from ../ledger/sdp/state import SnapshotFinalizationDelay
 from ../zk/pol_lottery import isSupportedLotteryF
 
@@ -154,6 +154,17 @@ func validateEra(eras: EraSchedule, n: int): Result[void, string] =
       MaxCircuitQuota.u128,
     "the leader quota num_blend_layers * (1 + data_replication_factor) " &
       "must be below 2^20 in this release")
+  # The same bound holds for the core quota. Blend stops below the minimal
+  # network size, so the largest core quota is at the smallest permitted
+  # network size, which is at least 1:
+  # https://github.com/logos-co/logos-lips/blob/a35a3dca7bf1c7f134e3bbc8d2d057965c4bdb3d/docs/blockchain/raw/blend-protocol.md#core-network
+  let largestCoreQuota = coreQuota(
+      eras.epoch_length(n), blend.messageFrequencyPerRound,
+      blend.numBlendLayers, max(blend.minimumNetworkSize, 1)).valueOr:
+    return err("deployment-settings: eras: entry " & $n &
+      ": the core quota at minimum_network_size does not fit uint64")
+  need(largestCoreQuota < MaxCircuitQuota,
+    "the core quota at minimum_network_size must be below 2^20 in this release")
   # "EPOCH_POW_DISTRIBUTION_RATE_NUM must be at most
   # EPOCH_POW_DISTRIBUTION_RATE_DEN", from lips PR #551 (not merged). The
   # reward is then at most the pool.
