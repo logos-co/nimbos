@@ -14,6 +14,8 @@ import
   ../../logos_chain/zk/pol_lottery,
   ../../logos_chain/zk/poseidon2/hasher
 
+from ../../logos_chain/core/crypto/types import Bn254POrder
+
 func fr(hex: string): FieldElement {.raises: [ValueError].} =
   frFromBytesLE(UInt256.fromHex(hex).toBytesLE).expect("below BN254 order")
 

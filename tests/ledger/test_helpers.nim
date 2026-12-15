@@ -20,9 +20,8 @@ import
   ../../logos_chain/zk/poseidon2/hasher,
   ../core/era/era_test_records
 
-from ../../logos_chain/core/crypto/types import ZkPublicKey
+from ../../logos_chain/core/crypto/types import Bn254POrder, ZkPublicKey
 from ../../logos_chain/ledger/ledger import fromGenesis, LedgerState
-from ../../logos_chain/zk/pol_lottery import Bn254POrder
 from ./sdp/test_helpers import testSdpRegistry
 from ../../logos_chain/core/types import blockId, createGenesisHeader
 from ../testutil import testValidGenesisTx
@@ -31,7 +30,8 @@ func testEraRecord*(): EraParameters =
   ## A valid era record with phases 3/3/4 over ⌊k/f⌋ = 10 (k = 1,
   ## f = 1/10), so an epoch is 100 slots. The learning rate is 1.
   # The gas profile holds the values of the Gas Determination table, so the
-  # gas of each test transaction does not depend on the deployment.
+  # gas of each test transaction does not depend on the deployment. The
+  # Blend difficulty uses a reference load of 512 transactions per block.
   var record = validRecord
   record.cryptarchia.securityParam = 1
   record.cryptarchia.slotActivationCoeff = Ratio(num: 1, den: 10)
@@ -42,6 +42,7 @@ func testEraRecord*(): EraParameters =
   record.gasProfile.channelTransfer = 59
   record.gasProfile.sdpDeclare = 649
   record.gasProfile.claimPowReward = 590
+  record.cryptarchia.targetTransactionsPerBlock = 512
   record
 
 func testEras*(): EraSchedule =

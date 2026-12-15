@@ -2,7 +2,6 @@
 # node uses its own fixed values. A change to one of these fields has no
 # effect on what the node does, but it changes the era digest and the fork
 # digest:
-# - cryptarchia.pow_config.blend: all fields
 # - cryptarchia: max_uncles, max_transactions, max_transactions_size
 # - cryptarchia.sdp_config.service_params: all service types other than bn
 # - blend: the fields that are not in the list below
@@ -54,7 +53,6 @@ eras:
       pow_config:
         blend:
           base_difficulty: 19
-          # The spec value is 130. The node uses 512 until it reads this field.
           target_transactions_per_block: 130
           max_step: 2
           damping_num: 1

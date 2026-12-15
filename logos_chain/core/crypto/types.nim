@@ -17,6 +17,7 @@ import
   bincode,
   libp2p/crypto/ed25519/ed25519,
   stew/[assign2, byteutils, endians2, staticfor],
+  stint,
   ../../zk/poseidon2/hasher           # FieldElement (+ re-exported poseidon2 symbols)
 
 export hasher
@@ -84,6 +85,9 @@ deriveBincode(EdPublicKey)
 deriveBincode(EdSignature)
 
 const
+  Bn254POrder* = UInt256.fromHex(
+    "0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001")
+    ## The BN254 scalar field order `p`.
   CompressedGroth16ProofBytes* = 128
   DefaultCompressedGroth16Proof* = default(CompressedGroth16Proof)
   DefaultZkSignature* = DefaultCompressedGroth16Proof

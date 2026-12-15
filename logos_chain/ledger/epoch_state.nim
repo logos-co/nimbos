@@ -18,7 +18,8 @@ import
 
 from stew/byteutils import toBytes
 from ../core/era/schedule import
-  epoch_of_slot, epochSchedule, nonceContributionPeriod, parametersOf
+  CryptarchiaParameters, epoch_of_slot, epochSchedule, nonceContributionPeriod,
+  parametersOf
 from ../core/mantle/primitives import slotToFr
 
 export clock, types, hasher, block_density, blend_difficulty
@@ -56,20 +57,20 @@ func withLottery(
     return err(UnsupportedLotteryF)
   ok(state.withLottery(totalStake, values))
 
-proc genesisEpochState*(
+func genesisEpochState*(
     epoch: EpochNumber,
     nonce: FieldElement,
     root: FieldElement,
     totalStake: uint64,
-    f: Ratio,
+    c: CryptarchiaParameters,
 ): Result[EpochState, LedgerError] =
   ## Seed state for epoch 0 (active) or epoch 1 (next) at chain start.
   # Epochs 0 and 1 carry the base Blend difficulty. No complete input
   # epoch exists for the retarget before epoch 2.
   EpochState(
     epoch: epoch, nonce: nonce, agedUtxoRoot: root,
-    powBlendDifficulty: BlendDifficultyBaseFr
-  ).withLottery(totalStake, f)
+    powBlendDifficulty: blendDifficultyBase(c)
+  ).withLottery(totalStake, c.slotActivationCoeff)
 
 proc accumulateNonce*(
     prevNonce: FieldElement,
@@ -107,7 +108,7 @@ type EpochTracker* = object
   blockDensity*: BlockDensity
   txDensity*: TxDensity ## per-epoch load feeding the Blend difficulty
 
-proc genesisEpochTracker*(
+func genesisEpochTracker*(
     nonce, root: FieldElement,
     totalStake: uint64,
     cfg: LedgerConfig,
@@ -115,8 +116,9 @@ proc genesisEpochTracker*(
   ## Chain-start bookkeeping: epoch-0 and epoch-1 states both seeded from
   ## the genesis values, density window over epoch 0's first two phases.
   let epoch0 = ?genesisEpochState(
-    0, nonce, root, totalStake,
-    cfg.eras.parametersOf(0).cryptarchia.slotActivationCoeff)
+    0, nonce, root, totalStake, cfg.eras.parametersOf(0).cryptarchia)
+  # Epoch 1 takes the values of era 0. This is correct while the schedule
+  # has one era: https://github.com/logos-co/nimbos/issues/329
   var epoch1 = epoch0
   epoch1.epoch = 1
   # Epoch 0 has no earlier epoch. The genesis nonce as the previous nonce
@@ -157,18 +159,19 @@ func rotate(
   # equals the freeze at the snapshot slot. Genesis seeding covers epochs
   # 0 and 1. Every value computed here is for an epoch >= 2.
   # The final crossing is peeled off the loop: `promotedDifficulty` is
-  # the loop's carry, and the last compute seeds the new next epoch.
+  # the loop's carry, and the last compute seeds the new next epoch. Each
+  # value uses the record of the era of the epoch that it is for.
   var
     density = t.txDensity
     promotedDifficulty = t.nextEpoch.powBlendDifficulty
-  for _ in (t.activeEpoch.epoch + 1) ..< newEpoch:
+  for epoch in (t.activeEpoch.epoch + 1) ..< newEpoch:
     density = density.closeEpoch()
     promotedDifficulty = compute_epoch_blend_difficulty(
-      density.lastClosedOrEmpty(), promotedDifficulty)
+      density.lastClosedOrEmpty(), promotedDifficulty, c(epoch + 1))
   density = density.closeEpoch()
   let
     seedDifficulty = compute_epoch_blend_difficulty(
-      density.lastClosedOrEmpty(), promotedDifficulty)
+      density.lastClosedOrEmpty(), promotedDifficulty, c(newEpoch + 1))
     values = lottery_constants(c(newEpoch).slotActivationCoeff, stake).valueOr:
       return err(UnsupportedLotteryF)
     promoted =
