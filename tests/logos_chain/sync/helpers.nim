@@ -75,18 +75,16 @@ template withProcessor*(chain: Chain, body: untyped) =
   finally:
     await bp.stop()
 
-proc startTestClientSyncer*(
+proc startTestClientSyncer(
     sw: Switch,
     clientChain: Chain,
     peerProvider: PeerProvider,
-    discoveredPeerProvider: PeerProvider = nil,
+    discoveredPeerProvider: PeerProvider,
 ): (BlockProcessor, Syncer) =
   let
     bp = BlockProcessor.new(clientChain)
-    disc =
-      if discoveredPeerProvider != nil: discoveredPeerProvider
-      else: (proc(): seq[PeerId] = @[])
-    syncer = Syncer.init(sw, bp, testChainSyncProtocol, peerProvider, disc)
+    syncer = Syncer.init(
+      sw, bp, testChainSyncProtocol, peerProvider, discoveredPeerProvider)
   bp.start()
   syncer.startOrphanSync()
   (bp, syncer)
@@ -113,15 +111,8 @@ template withClientSyncerWithDiscoveredOn*(
 template withClientSyncerOn*(
     sw: Switch, clientChain: Chain, peerProvider: PeerProvider, body: untyped
 ) =
-  let
-    pair = startTestClientSyncer(sw, clientChain, peerProvider)
-    bp = pair[0]
-    clientSyncer {.inject.} = pair[1]
-  try:
-    body
-  finally:
-    await bp.stop()
-    await clientSyncer.stop()
+  withClientSyncerWithDiscoveredOn(
+    sw, clientChain, peerProvider, proc(): seq[PeerId] = @[], body)
 
 template withSwitches*(body: untyped) =
   ## Scope that tracks switches started via `startSwitch()` and stops them concurrently.

@@ -1011,6 +1011,7 @@ proc newSwitch(
     # already be connected to (the bootstrap link). The default per-peer cap
     # rejects that session over QUIC, so allow headroom for the dial-back.
     .withMaxConnsPerPeer(2)
+    .withDialBackoff()
     .withAutonatV2Server(
       AutonatV2Config.new(allowPrivateAddresses = config.autonatAllowPrivateAddresses)
     )

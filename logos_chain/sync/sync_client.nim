@@ -8,7 +8,7 @@
 {.push raises: [], gcsafe.}
 
 import
-  std/sequtils,
+  std/[sequtils, tables],
   bincode,
   chronicles,
   chronos,
@@ -164,7 +164,6 @@ proc openDownloadStream(
       let dialFut = syncer.sw.dial(peer, addrs, @[syncer.chainSyncProtocol])
       if not await dialFut.withTimeout(timeout):
         debug "Sync download dial timed out", peer, timeout
-        await cancelAndWait(dialFut)
         return Opt.none(Connection)
       await dialFut
     except DialFailedError as exc:
