@@ -276,23 +276,22 @@ proc select_peers*(syncer: Syncer): seq[PeerId] =
 func classifyProbedBlock(
     syncer: Syncer,
     blk: Block,
+    id: BlockId,
     prevId: BlockId,
     blocksRead: int,
-): (ProbeAction, BlockId) =
+): ProbeAction =
   if blocksRead > 0 and blk.header.parentBlock != prevId:
-    return (ProbeAction.Reject, default(BlockId))
-  let
-    id = blockId(blk.header)
-    h = syncer.consensus.blockHeight(id).valueOr:
-      let action =
-        if syncer.processor.ledger.hasState(blk.header.parentBlock): ProbeAction.Accept
-        else: ProbeAction.Reject
-      return (action, id)
-  if h <= syncer.consensus.latestImmutable.height:
-    return (ProbeAction.Reject, id)
-  if blocksRead + 1 == MaxRequestBlocks:
-    return (ProbeAction.Accept, id)
-  (ProbeAction.Skip, id)
+    return ProbeAction.Reject
+  case syncer.processor.precheckBlock(blk, id)
+  of BlockPrecheck.Admissible:
+    ProbeAction.Accept
+  of BlockPrecheck.AlreadyApplied:
+    if blocksRead + 1 == MaxRequestBlocks:
+      ProbeAction.Accept
+    else:
+      ProbeAction.Skip
+  of BlockPrecheck.Unviable:
+    ProbeAction.Reject
 
 proc probeDownloadPeer(
     syncer: Syncer,
@@ -316,8 +315,8 @@ proc probeDownloadPeer(
       blk = blkOpt.valueOr:
         debug "Sync download first frame had no blocks", peer, blocksRead
         return Opt.none(OpenedDownloadStream)
-      (action, id) = classifyProbedBlock(syncer, blk, prevId, blocksRead)
-    case action
+      id = blockId(blk.header)
+    case classifyProbedBlock(syncer, blk, id, prevId, blocksRead)
     of ProbeAction.Reject:
       debug "Sync download probe rejected frame", peer, blocksRead
       return Opt.none(OpenedDownloadStream)
