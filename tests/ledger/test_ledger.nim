@@ -48,7 +48,7 @@ proc prepareUpdateWithHeader[Id](
     ?parent.tryApplyHeader(slot, proof, [], l.config, l.leaderProofVerifier)
   l.prepareUpdate(slot, default(Hash32), afterHeader, txs)
 
-from ./test_helpers import testLedgerConfig
+from ./test_helpers import testGasProfile, testLedgerConfig
 
 const
   testsDir = currentSourcePath.rsplit({os.DirSep, os.AltSep}, 1)[0]
@@ -176,7 +176,7 @@ suite "tryApplyTx — channel ops":
     # Bridged funds never enter or leave the UTXO set, so a channel op can
     # never fund its own fees — a Transfer op in the same tx must.
     check balance == Balance.zero
-    check s0.mandatory_fees(vtx).get.executionGas == Gas(59)
+    check s0.mandatory_fees(vtx, testGasProfile).get.executionGas == Gas(59)
     check s0.latestUtxos.len == 1
     check s0.latestUtxos.contains(note.id)
     check s0.mantleLedger.channelNotes.isEmpty
@@ -211,7 +211,7 @@ suite "tryApplyTx — channel ops":
       minted = Utxo(opId: opId(op).get, outputIndex: 0, note: reassigned)
     check:
       balance == Balance.zero
-      s0.mandatory_fees(vtx).get.executionGas == Gas(59)
+      s0.mandatory_fees(vtx, testGasProfile).get.executionGas == Gas(59)
       not s0.latestUtxos.contains(note.id)
       s0.latestUtxos.contains(minted.id)
       s0.mantleLedger.channelNotes.isChannelNoteOf(minted.id, cid)
