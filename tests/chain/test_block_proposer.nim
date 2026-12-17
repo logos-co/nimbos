@@ -70,31 +70,29 @@ suite "chain/block_proposer":
       setupProposerChain(verifyLeaderProof)
 
     withProcessor(chain):
-      let proposed = (await tryProposeBlock(
-        bp, prover, rng, keys, winningSlot)).expect("winning slot proposes block")
-      check:
-        proposed.proposal.header.slot == winningSlot
-        encodeFieldElement(rewardVoucher(proposed.voucher)) ==
-          proposed.proposal.header.proofOfLeadership.leaderVoucher
-
       let
-        id = blockId(proposed.proposal.header)
-        admitted = admitProposal(proposed.proposal, bp.mempool).expect("admit")
+        proposal = (await tryProposeBlock(
+          bp, prover, rng, keys, winningSlot)).expect("winning slot proposes block")
+        id = blockId(proposal.header)
+        admitted = admitProposal(proposal, bp.mempool).expect("admit")
         applyRes = await bp.addProposalBlock(admitted, id)
       check:
+        proposal.header.slot == winningSlot
+        proposal.header.proofOfLeadership.leaderVoucher != default(RewardVoucher)
         applyRes.isOk
         bp.consensus.canonicalTip.id == id
         bp.consensus.canonicalTip.slot == winningSlot
 
   asyncTest "tryProposeBlock aborts when canonicalTip changes during proving":
-    let (prover, chain, winningSlot, keys, rng) =
-      setupProposerChain(mockVerifyLeaderProof)
-    let competingBlk = childBlock(
-      chain.genesisBlock.header,
-      blockId(chain.genesisBlock.header),
-      SlotNumber(1),
-      [],
-    )
+    let
+      (prover, chain, winningSlot, keys, rng) =
+        setupProposerChain(mockVerifyLeaderProof)
+      competingBlk = childBlock(
+        chain.genesisBlock.header,
+        blockId(chain.genesisBlock.header),
+        SlotNumber(1),
+        [],
+      )
 
     withProcessor(chain):
       let proposeFut = tryProposeBlock(bp, prover, rng, keys, winningSlot)

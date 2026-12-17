@@ -207,13 +207,12 @@ proc onSlotStart(
     trace "Skipping block proposal during bootstrap period", slot
     return
 
-  let proposed = (await tryProposeBlock(
-    node.processor, node.prover, node.rng, node.leaderKeys, slot)).valueOr:
-      return
-
   let
-    id = blockId(proposed.proposal.header)
-    admitted = admitProposal(proposed.proposal, node.processor.mempool).valueOr:
+    proposal = (await tryProposeBlock(
+      node.processor, node.prover, node.rng, node.leaderKeys, slot)).valueOr:
+        return
+    id = blockId(proposal.header)
+    admitted = admitProposal(proposal, node.processor.mempool).valueOr:
       warn "Locally proposed block failed admission",
         slot, blockId = byteutils.toHex(id), err = $error
       return
@@ -226,11 +225,10 @@ proc onSlotStart(
   info "Proposed and applied block",
     slot,
     blockId = byteutils.toHex(id),
-    txCount = proposed.proposal.references.len,
-    voucher = byteutils.toHex(encodeFieldElement(proposed.voucher)),
-    voucherCm = byteutils.toHex(proposed.proposal.header.proofOfLeadership.leaderVoucher)
+    txCount = proposal.references.len,
+    voucherCm = byteutils.toHex(proposal.header.proofOfLeadership.leaderVoucher)
 
-  (await node.network.broadcast(node.eraNetwork.proposalTopic, proposed.proposal)).isOkOr:
+  (await node.network.broadcast(node.eraNetwork.proposalTopic, proposal)).isOkOr:
     warn "Failed to broadcast proposed block",
       slot, blockId = byteutils.toHex(id), err = error
 

@@ -33,10 +33,6 @@ type
     sk*: FieldElement
     pk*: ZkPublicKey
 
-  ProposedBlock* = object
-    proposal*: Proposal
-    voucher*: FieldElement
-
 proc toLeaderKeyPairs*(keys: openArray[FieldElement]): seq[LeaderKeyPair] =
   var pairs = newSeqOfCap[LeaderKeyPair](keys.len)
   for sk in keys:
@@ -49,28 +45,26 @@ proc tryProposeBlock*(
     rng: ref HmacDrbgContext,
     leaderKeys: seq[LeaderKeyPair],
     slot: SlotNumber,
-): Future[Opt[ProposedBlock]] {.async: (raises: [CancelledError]).} =
+): Future[Opt[Proposal]] {.async: (raises: [CancelledError]).} =
   ## Scan owned aged UTXOs for `slot`, prove the first winning note, and
   ## construct a signed `Proposal`. Aborts if `slot` rolls over or the
   ## canonical tip changes while proving.
   if leaderKeys.len == 0 or prover.isNil:
-    return Opt.none(ProposedBlock)
+    return Opt.none(Proposal)
 
   let tipInfo = bp.consensus.canonicalTip
   if slot <= tipInfo.slot:
-    return Opt.none(ProposedBlock)
-
-  let tipState = bp.ledger.state(tipInfo.id).valueOr:
-    warn "Missing ledger state at canonical tip",
-      slot, tipId = byteutils.toHex(tipInfo.id)
-    return Opt.none(ProposedBlock)
-
-  let advancedState = tipState.advanceEpochAndMarket(slot, bp.ledger.config).valueOr:
-    debug "Cannot advance tip state to slot for proposal",
-      slot, tipId = byteutils.toHex(tipInfo.id), err = $error
-    return Opt.none(ProposedBlock)
+    return Opt.none(Proposal)
 
   let
+    tipState = bp.ledger.state(tipInfo.id).valueOr:
+      warn "Missing ledger state at canonical tip",
+        slot, tipId = byteutils.toHex(tipInfo.id)
+      return Opt.none(Proposal)
+    advancedState = tipState.advanceEpochAndMarket(slot, bp.ledger.config).valueOr:
+      debug "Cannot advance tip state to slot for proposal",
+        slot, tipId = byteutils.toHex(tipInfo.id), err = $error
+      return Opt.none(Proposal)
     activeEpoch = advancedState.epochs.activeEpoch
     agedUtxos = activeEpoch.agedUtxos
     latestUtxos = advancedState.cryptarchiaLedger.latestUtxos
@@ -104,22 +98,20 @@ proc tryProposeBlock*(
         ).valueOr:
           # Note was spent or missing from latestUtxos; keep scanning.
           continue
-
-      let proveRes = await prover.prove(ProveInput(
-        circuit: Circuit.Pol,
-        polInput: witnessInput,
-      ))
-      let proveOut = proveRes.valueOr:
-        warn "PoL proof generation failed",
-          slot, noteId = byteutils.toHex(encodeFieldElement(noteId)), err = $error
-        continue
+        proveOut = (await prover.prove(ProveInput(
+          circuit: Circuit.Pol,
+          polInput: witnessInput,
+        ))).valueOr:
+          warn "PoL proof generation failed",
+            slot, noteId = byteutils.toHex(encodeFieldElement(noteId)), err = $error
+          continue
 
       if bp.currentWallclockSlot() != slot or bp.consensus.canonicalTip.id != tipInfo.id:
         debug "Aborting proposal after proving: slot rolled over or tip changed",
           slot, wallclockSlot = bp.currentWallclockSlot(),
           expectedTip = byteutils.toHex(tipInfo.id),
           currentTip = byteutils.toHex(bp.consensus.canonicalTip.id)
-        return Opt.none(ProposedBlock)
+        return Opt.none(Proposal)
 
       var voucherRaw: array[32, byte]
       rng[].generate(voucherRaw)
@@ -144,13 +136,10 @@ proc tryProposeBlock*(
         ).valueOr:
           warn "Failed to construct proposal",
             slot, tipId = byteutils.toHex(tipInfo.id), err = $error
-          return Opt.none(ProposedBlock)
+          return Opt.none(Proposal)
 
-      return Opt.some(ProposedBlock(
-        proposal: proposal,
-        voucher: voucher,
-      ))
+      return Opt.some(proposal)
 
-  Opt.none(ProposedBlock)
+  Opt.none(Proposal)
 
 {.pop.}
