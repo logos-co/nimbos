@@ -14,7 +14,7 @@
 {.push raises: [], gcsafe.}
 
 import
-  std/[sets, sequtils],
+  std/sequtils,
   chronos, chronicles,
   libp2p/[switch, peeraddrpolicy],
   libp2p/protocols/kademlia,
@@ -61,27 +61,21 @@ proc kadDiscoveryLookupWalk*(
   debug "Kad discovery findNode lookup walk"
   discard await kad.findNode(targetKey)
 
-proc collectKadDiscoveredPeers[T](
+proc collectKadDiscoveredPeers*[T](
     kad: KadDHT,
     sw: Switch,
     peerPool: PeerPool[T, PeerId],
-): seq[DiscoveredPeerAddr] =
+): seq[PeerId] =
   if isNil(kad) or isNil(sw) or isNil(peerPool):
     return @[]
-  var
-    seen: HashSet[PeerId]
-    discovered: seq[DiscoveredPeerAddr]
-  let selfId = sw.peerInfo.peerId
+  let addrBook = sw.peerStore[AddressBook]
+  var discovered: seq[PeerId]
   for bucket in kad.rtable.buckets:
-    let peers = bucket.peers
-    for nodeId in peers:
+    for nodeId in bucket.peers:
       let peerId = nodeId.toPeerId().valueOr:
         continue
-      if peerId == selfId or peerPool.hasPeer(peerId) or seen.containsOrIncl(peerId):
-        continue
-      let addrs = sw.peerStore[AddressBook][peerId]
-      if addrs.len > 0:
-        discovered.add((peerId: peerId, addrs: addrs))
+      if not peerPool.hasPeer(peerId) and peerId in addrBook:
+        discovered.add(peerId)
   discovered
 
 proc enqueueKadDiscoveredPeers*[T](
@@ -94,9 +88,13 @@ proc enqueueKadDiscoveredPeers*[T](
       {.gcsafe, raises: [].},
 ): Future[(int, int)] {.async: (raises: [CancelledError]).} =
   let discoveredPeers = collectKadDiscoveredPeers(kad, sw, peerPool)
+  if discoveredPeers.len == 0:
+    return (0, 0)
+  let addrBook = sw.peerStore[AddressBook]
   var queued = 0
-  for discovered in discoveredPeers:
-    if await enqueueIfEligible(discovered):
+  for peerId in discoveredPeers:
+    let addrs = addrBook[peerId]
+    if addrs.len > 0 and await enqueueIfEligible((peerId: peerId, addrs: addrs)):
       inc queued
   (discoveredPeers.len, queued)
 
