@@ -223,7 +223,6 @@ proc onSlotStart(
       slot, blockId = byteutils.toHex(id), err = $error
     return
 
-  # TODO(#296): Persist `(proposed.voucher, leaderVoucher)` for LeaderClaim reward claiming.
   info "Proposed and applied block",
     slot,
     blockId = byteutils.toHex(id),
