@@ -151,6 +151,9 @@ declareCounter logos_p2p_gossip_messages_sent,
 declareCounter logos_p2p_successful_dials,
   "Number of successfully dialed peers"
 
+declareCounter logos_p2p_rejected_dials,
+  "Number of dialed peers that were not admitted to the peer pool"
+
 declareCounter logos_p2p_failed_dials,
   "Number of dialing attempts that failed"
 
@@ -324,12 +327,14 @@ proc signalConnEvent(node: LBP2PNode, pid: PeerId) =
     event[].fire()
     node.connEvents.del(pid)
 
-proc waitForOutboundDial(
+proc waitForPoolAdmission(
     node: LBP2PNode, pid: PeerId, timeout: Duration
 ): Future[bool] {.async: (raises: [CancelledError]).} =
-  if node.switch.isConnected(pid):
+  ## ``true`` when the peer is in ``peerPool`` before ``timeout``.
+  if node.peerPool.hasPeer(pid):
     return true
-  if pid notin node.outboundTable:
+  # A connected peer that is not in the pool waits for its Identify result.
+  if pid notin node.outboundTable and not node.switch.isConnected(pid):
     return false
 
   var event: AsyncEvent
@@ -341,7 +346,7 @@ proc waitForOutboundDial(
 
   try:
     discard await withTimeout(event.wait(), timeout)
-    return node.switch.isConnected(pid)
+    return node.peerPool.hasPeer(pid)
   finally:
     node.connEvents.withValue(pid, curEvent):
       if curEvent[] == event:
@@ -353,19 +358,15 @@ proc connectViaConnQueue*(
     isEligible: proc(peerAddr: PeerAddr): bool {.gcsafe, raises: [].},
     waitTimeout: Duration,
 ): Future[bool] {.async: (raises: [CancelledError]).} =
-  if node.switch.isConnected(peerAddr.peerId):
+  ## ``true`` when the peer is in ``peerPool`` before ``waitTimeout``.
+  let pid = peerAddr.peerId
+  if node.peerPool.hasPeer(pid):
     return true
 
-  let enqueued = await tryEnqueueOutboundConn(node, peerAddr, isEligible)
-  if not enqueued and not node.switch.isConnected(peerAddr.peerId):
-    # This call did not enqueue a dial, and we are still disconnected.
-    # If ``outboundTable`` also has no reservation for this peer id, no other
-    # caller/worker has an in-flight dial either, so waiting cannot succeed.
-    if peerAddr.peerId notin node.outboundTable:
-      return false
-
-  return await waitForOutboundDial(
-    node, peerAddr.peerId, waitTimeout)
+  # A connected peer needs no dial: Identify of its connection decides.
+  if not node.switch.isConnected(pid):
+    discard await tryEnqueueOutboundConn(node, peerAddr, isEligible)
+  await waitForPoolAdmission(node, pid, waitTimeout)
 
 proc dialPeer(node: LBP2PNode, peerAddr: PeerAddr, index: int) {.async: (raises: [CancelledError]).} =
   ## Establish connection with remote peer identified by address ``peerAddr``.
@@ -389,7 +390,12 @@ proc dialPeer(node: LBP2PNode, peerAddr: PeerAddr, index: int) {.async: (raises:
     if workfut.finished():
       if not deadline.finished():
         deadline.cancelSoon()
-      inc logos_p2p_successful_dials
+      # The Identify check runs inside connect, so a rejected peer is
+      # already out of the pool here.
+      if node.peerPool.hasPeer(peerAddr.peerId):
+        inc logos_p2p_successful_dials
+      else:
+        inc logos_p2p_rejected_dials
     else:
       debug "Connection to remote peer timed out",
         timeout = node.connectTimeout, addrs = peerAddr.addrs
@@ -461,8 +467,8 @@ proc handlePeer(peer: Peer) {.async: (raises: [CancelledError]).} =
     # Peer is already present in PeerPool, we can't perform disconnect,
     # because in such case we could kill both connections (connection
     # which is present in PeerPool and new one).
-    # This is possible bug, because we could enter here only if number
-    # of `peer.connections == 1`, it means that Peer's lifetime is not
+    # This is possible bug, because we could enter here only if the peer is
+    # in the Connecting state, it means that Peer's lifetime is not
     # tracked properly and we still not received `Disconnected` event.
     debug "Peer is already present in PeerPool", peer = peer
   of PeerStatus.Success:
@@ -478,7 +484,6 @@ proc onConnEvent(
   let peer = node.getPeer(peerId)
   case event.kind
   of ConnEventKind.Connected:
-    node.signalConnEvent(peerId)
     inc peer.connections
     debug "Peer connection upgraded", peer = $peerId,
                                       connections = peer.connections
@@ -520,13 +525,12 @@ proc onConnEvent(
         await peer.disconnect(FaultOrError)
         return
 
-      # Store connection direction inside Peer object.
+      # Store connection direction inside Peer object. The peer goes into
+      # the pool only after Identify, see onPeerIdentified.
       if event.incoming:
         peer.direction = PeerType.Incoming
       else:
         peer.direction = PeerType.Outgoing
-
-      await peer.handlePeer()
 
   of ConnEventKind.Disconnected:
     dec peer.connections
@@ -538,6 +542,9 @@ proc onConnEvent(
 
       # Whatever caused disconnection, avoid connection spamming
       node.addSeen(peerId, SeenTableTimeReconnect)
+      # A reconnect must send its protocol version again; a stale value
+      # must not admit it.
+      discard node.switch.peerStore[ProtoVersionBook].del(peerId)
 
       let fut = peer.disconnectedFut
       if not(isNil(fut)):
@@ -549,6 +556,26 @@ proc onConnEvent(
         debug "Got new event while peer is already disconnected",
               peer = peerId, peer_state = peer.connectionState
       peer.connectionState = ConnectionState.Disconnected
+      node.signalConnEvent(peerId)
+
+proc onPeerIdentified(
+    node: LBP2PNode, peerId: PeerId) {.async: (raises: [CancelledError]).} =
+  # Identify runs per connection; only the first result decides, later ones
+  # see a peer that is not Connecting.
+  let peer = node.getPeer(peerId)
+  if peer.connectionState != ConnectionState.Connecting:
+    return
+  let
+    protoVersion = node.switch.peerStore[ProtoVersionBook][peerId]
+    expected = node.switch.peerInfo.protoVersion
+  if protoVersion != expected:
+    debug "Rejecting peer: Identify protocol version mismatch",
+      peer = peerId, protoVersion, expected
+    await peer.disconnect(IrrelevantNetwork)
+  else:
+    await peer.handlePeer()
+  # Wake connectViaConnQueue only after the pool decision.
+  node.signalConnEvent(peerId)
 
 proc new(T: type LBP2PNode,
          config: NetworkConfig,
@@ -590,8 +617,15 @@ proc new(T: type LBP2PNode,
   ): Future[void] {.async: (raises: [CancelledError], raw: true), gcsafe.} =
     onConnEvent(node, peerId, event)
 
+  proc identifiedHook(
+      peerId: PeerId,
+      event: PeerEvent
+  ): Future[void] {.async: (raises: [CancelledError], raw: true), gcsafe.} =
+    onPeerIdentified(node, peerId)
+
   switch.addConnEventHandler(peerHook, ConnEventKind.Connected)
   switch.addConnEventHandler(peerHook, ConnEventKind.Disconnected)
+  switch.addPeerEventHandler(identifiedHook, PeerEventKind.Identified)
 
   func scoreCheck(peer: Peer): bool =
     peer.score >= PeerScoreLowLimit
@@ -998,8 +1032,6 @@ proc newSwitch(
     .withNoise()
     .withMaxConnections(config.maxPeers)
     .withAgentVersion(config.agentString)
-    # The libp2p version in use sends a fixed Identify protocol version. A
-    # libp2p version that sends the configured value needs no change here.
     .withProtoVersion(config.identifyProtocolName)
     .withQuicTransport()
     # AutoNAT v2 dial-back opens a transient second session to a peer we may
