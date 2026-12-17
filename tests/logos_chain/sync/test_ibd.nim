@@ -79,7 +79,7 @@ proc mountStaticBatchServer(
         await noCancel conn.close()
       if onStream != nil:
         onStream()
-      discard await readCryptarchiaPrefixedInner(conn)
+      discard await readCryptarchiaPrefixedInner(conn, MaxSyncRequestWireSize)
       try:
         for frame in frames:
           await writeCryptarchiaFramed(conn, frame)
@@ -263,7 +263,7 @@ suite "sync/initial_block_download (download blocks)":
           clientChain.consensus.hasBlock(c1id)
           not clientChain.consensus.hasBlock(c2BadId)
 
-  asyncTest "sync handler rejects DownloadBlocksRequest when additionalBlocks exceeds MaxKnownAdditionalBlocks":
+  asyncTest "sync handler closes the stream when additionalBlocks exceeds MaxKnownAdditionalBlocks":
     let
       genesis = testGenesisBlock()
       gid = blockId(genesis.header)
@@ -272,7 +272,9 @@ suite "sync/initial_block_download (download blocks)":
       serverChain = initTestChain(genesis)
       clientChain = initTestChain(genesis)
     check seedValidBlock(serverChain, b1)
-    proc queryFirstFrame(sw: Switch, peer: PeerId, extraCount: int): Future[DownloadBlocksResponseKind] {.async.} =
+    proc queryFirstFrame(
+        sw: Switch, peer: PeerId, extraCount: int
+    ): Future[Opt[DownloadBlocksResponseKind]] {.async.} =
       let
         req = RequestMessage(
           kind: rmDownloadBlocksRequest,
@@ -288,13 +290,38 @@ suite "sync/initial_block_download (download blocks)":
         conn = await sw.dial(peer, testChainSyncProtocol)
       defer:
         await noCancel conn.close()
-      await writeCryptarchiaPrefixedInner(conn, encode(req, cryptarchiaSyncBincodeConfig))
-      let inner = (await readCryptarchiaPrefixedInner(conn)).get()
-      decode(inner, DownloadBlocksResponse, cryptarchiaSyncBincodeConfig).kind
+      # The server can close after the prefix, before the payload write.
+      try:
+        await writeCryptarchiaPrefixedInner(conn, encode(req, cryptarchiaSyncBincodeConfig))
+      except LPStreamError:
+        return Opt.none(DownloadBlocksResponseKind)
+      let inner = (await readCryptarchiaPrefixedInner(conn, MaxSyncResponseWireSize)).valueOr:
+        return Opt.none(DownloadBlocksResponseKind)
+      Opt.some(decode(inner, DownloadBlocksResponse, cryptarchiaSyncBincodeConfig).kind)
     withSyncPair(serverChain, clientChain):
       check:
-        (await queryFirstFrame(client, server.peerInfo.peerId, MaxKnownAdditionalBlocks)) == dbrBlock
-        (await queryFirstFrame(client, server.peerInfo.peerId, MaxKnownAdditionalBlocks + 1)) == dbrFailure
+        (await queryFirstFrame(client, server.peerInfo.peerId, MaxKnownAdditionalBlocks)) ==
+          Opt.some(dbrBlock)
+        (await queryFirstFrame(client, server.peerInfo.peerId, MaxKnownAdditionalBlocks + 1)).isNone
+
+  asyncTest "sync handler closes a stream that sends no request":
+    const requestReadTimeout = 100.milliseconds
+    withSwitches:
+      let
+        server = startSwitch()
+        client = startSwitch()
+      mountTestServer(
+        server, initTestChain(testGenesisBlock()),
+        requestReadTimeout = requestReadTimeout)
+      let conn = await client.dial(
+        server.peerInfo.peerId, server.peerInfo.addrs, testChainSyncProtocol)
+      try:
+        let readFut = readCryptarchiaPrefixedInner(conn, MaxSyncResponseWireSize)
+        check:
+          await readFut.withTimeout(requestReadTimeout + 2.seconds)
+          (await readFut).isNone
+      finally:
+        await noCancel conn.close()
 
   asyncTest "select_peers caps and filters ineligible peers":
     let
@@ -410,7 +437,7 @@ suite "sync/initial_block_download (download blocks)":
         handler = proc(conn: Connection, proto: string) {.async: (raises: [CancelledError]).} =
           defer:
             await noCancel conn.close()
-          if (await readCryptarchiaPrefixedInner(conn)).isNone:
+          if (await readCryptarchiaPrefixedInner(conn, MaxSyncRequestWireSize)).isNone:
             return
           inc batches
           try:
@@ -457,7 +484,7 @@ suite "sync/initial_block_download (download blocks)":
         handler = proc(conn: Connection, proto: string) {.async: (raises: [CancelledError]).} =
           defer:
             await noCancel conn.close()
-          if (await readCryptarchiaPrefixedInner(conn)).isNone:
+          if (await readCryptarchiaPrefixedInner(conn, MaxSyncRequestWireSize)).isNone:
             return
           try:
             await writeCryptarchiaFramed(conn, b1Frame)
@@ -469,7 +496,7 @@ suite "sync/initial_block_download (download blocks)":
         handler = proc(conn: Connection, proto: string) {.async: (raises: [CancelledError]).} =
           defer:
             await noCancel conn.close()
-          let raw = (await readCryptarchiaPrefixedInner(conn)).valueOr:
+          let raw = (await readCryptarchiaPrefixedInner(conn, MaxSyncRequestWireSize)).valueOr:
             return
           try:
             batch2Additional =
@@ -526,7 +553,7 @@ suite "sync/initial_block_download (download blocks)":
         handler = proc(conn: Connection, proto: string) {.async: (raises: [CancelledError]).} =
           defer:
             await noCancel conn.close()
-          if (await readCryptarchiaPrefixedInner(conn)).isNone:
+          if (await readCryptarchiaPrefixedInner(conn, MaxSyncRequestWireSize)).isNone:
             return
           doAssert await badSigRejected.wait().withTimeout(2.seconds)
           doAssert await badSlotRejected.wait().withTimeout(2.seconds)

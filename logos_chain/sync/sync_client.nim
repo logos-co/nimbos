@@ -66,7 +66,7 @@ proc requestTip(
     debug "IBD GetTip exchange failed", peer, exc = getCurrentExceptionMsg()
     return Opt.none(GetTipResponse)
   debug "IBD GetTip write ok", peer, requestBytes = wireReq.len
-  let p = (await readCryptarchiaPrefixedInner(conn)).valueOr:
+  let p = (await readCryptarchiaPrefixedInner(conn, MaxSyncResponseWireSize)).valueOr:
     debug "IBD GetTip response read failed", peer
     return Opt.none(GetTipResponse)
   debug "IBD GetTip read ok", peer, responseBytes = p.len
@@ -200,7 +200,7 @@ proc readDownloadFrame(
     blocksRead: int,
     timeout: Duration,
 ): Future[Result[Opt[Block], DownloadFrameError]] {.async: (raises: [CancelledError]).} =
-  let readFut = readCryptarchiaPrefixedInner(conn)
+  let readFut = readCryptarchiaPrefixedInner(conn, MaxSyncResponseWireSize)
   if not await readFut.withTimeout(timeout):
     debug "Sync: download stream read timed out", peer, blocksRead, timeout
     return err(DownloadFrameError.Interrupted)
@@ -399,8 +399,9 @@ proc send_request_to_peers(
     await cancelAndWait(pending)
     for fut in pending:
       if fut.completed():
-        fut.value().withValue(loser):
-          await noCancel loser.conn.reset()
+        let loser = fut.value().valueOr:
+          continue
+        await noCancel loser.conn.reset()
   while pending.len > 0:
     let done = await race(pending[0], pending.toOpenArray(1, pending.high))
     pending.keepItIf(it != done)
