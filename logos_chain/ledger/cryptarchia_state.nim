@@ -17,7 +17,7 @@ import
   ../core/mantle/[primitives, operations, proofs, utxo, tx_hashing],
   ../utils/dynamic_merkle_tree as voucherTree
 
-export types, utxo, primitives, utxo_store, sdp_state, leader_state, channel_notes
+export types, utxo, primitives, utxo_store, sdp_state, leader_state, channel_notes, zksig_verify
 
 type
   CryptarchiaState* = object
@@ -100,13 +100,14 @@ proc tryApplyTransfer*(
     op: TransferPayload,
     sig: ZkSigProof,
     txHash: ZkHash,
+    verifyZk: ZkSigVerifier,
 ): Result[tuple[state: CryptarchiaState, balance: Balance], LedgerError] =
   ## Applies a `TransferPayload` to the cryptarchia state and verifies the
   ## ZkSig over the collected input pks. Returns
   ## `(new_state, sum(inputs) − sum(outputs))`. The returned balance may be
   ## positive (surplus → fees), zero (balanced), or negative (deficit).
   let r = ?s.applyTransferState(serviceNotes, channelNotes, op)
-  ?verifyZkSig(sig, txHash, r.pks)
+  ?verifyZk(sig, txHash, r.pks)
   ok((r.state, r.balance))
 
 func insertMintedUtxos*(

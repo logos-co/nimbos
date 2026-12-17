@@ -57,6 +57,11 @@ func slotOf*(cs: ConsensusState, id: BlockId): Opt[SlotNumber] =
 func parentOf*(cs: ConsensusState, id: BlockId): Opt[BlockId] =
   cs.localTree.parentOf(id)
 
+iterator unfinalizedChildrenOf*(cs: ConsensusState, parentId: BlockId): BlockInfo =
+  ## Yields children of `parentId` at `height > latestImmutable.height`.
+  for child in cs.localTree.unfinalizedChildrenOf(parentId):
+    yield child
+
 func blockHeight*(cs: ConsensusState, id: BlockId): Opt[BlockNumber] =
   cs.localTree.blockHeight(id)
 

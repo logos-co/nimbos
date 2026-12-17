@@ -15,11 +15,14 @@ import
   ../../logos_chain/chain/chain,
   ../../logos_chain/core/types,
   ../../logos_chain/core/crypto/types,
-  ../../logos_chain/core/mantle/[operations, primitives, proofs, tx_types],
+  ../../logos_chain/core/mantle/[operations, primitives, proofs, tx_hashing, tx_types, utxo],
   ../core/mantle/test_helpers,
   ../ledger/[sdp/test_helpers, test_helpers],
+  ../logos_chain/sync/helpers,
   ../zk/zksign_helpers,
   ../testutil
+
+from ../../logos_chain/utils/dynamic_merkle_tree import root
 
 suite "chain/proposal":
   test "selectTxsForProposal lazily caches byteSize and execGas":
@@ -37,7 +40,8 @@ suite "chain/proposal":
     state.feeMarket.storageGasPrice = 0
 
     let refs = m.selectProposalReferences(
-      state, testLedgerConfig, SlotNumber(10), verifyPoq = acceptAllPoq)
+      state, testLedgerConfig, SlotNumber(10),
+      verifyPoq = acceptAllPoq, verifyZk = acceptAllZkSig)
     check:
       refs.len == 1
       # After selection, metrics are cached
@@ -64,7 +68,8 @@ suite "chain/proposal":
       # With byte limit allowing only 1 tx
       refs = m.selectProposalReferences(
         state, testLedgerConfig, SlotNumber(10),
-        maxBytes = tx1Bytes + tx2Bytes - 1, verifyPoq = acceptAllPoq
+        maxBytes = tx1Bytes + tx2Bytes - 1,
+        verifyPoq = acceptAllPoq, verifyZk = acceptAllZkSig,
       )
     check:
       refs.len == 1
@@ -73,7 +78,8 @@ suite "chain/proposal":
     # With byte limit allowing both txs
     let refsAll = m.selectProposalReferences(
       state, testLedgerConfig, SlotNumber(10),
-      maxBytes = tx1Bytes + tx2Bytes, verifyPoq = acceptAllPoq
+      maxBytes = tx1Bytes + tx2Bytes,
+      verifyPoq = acceptAllPoq, verifyZk = acceptAllZkSig,
     )
     check:
       refsAll.len == 2
@@ -104,7 +110,8 @@ suite "chain/proposal":
 
     let refs = m.selectProposalReferences(
       state, testLedgerConfig, SlotNumber(10),
-      maxBytes = initialTxBytes + tinyTxBytes, verifyPoq = acceptAllPoq,
+      maxBytes = initialTxBytes + tinyTxBytes,
+      verifyPoq = acceptAllPoq, verifyZk = acceptAllZkSig,
     )
     # Search terminated after MaxConsecutiveCandidateMisses (10 misses), tinyTx was not evaluated
     check:
@@ -135,7 +142,8 @@ suite "chain/proposal":
 
     let refs = m.selectProposalReferences(
       state, testLedgerConfig, SlotNumber(10),
-      maxBytes = initialTxBytes + tinyTxBytes, verifyPoq = acceptAllPoq,
+      maxBytes = initialTxBytes + tinyTxBytes,
+      verifyPoq = acceptAllPoq, verifyZk = acceptAllZkSig,
     )
     # Search did not cut off (9 misses < 10), so tinyTx was evaluated and included
     check:
@@ -161,7 +169,8 @@ suite "chain/proposal":
       m.len == 1
 
     let refs = m.selectProposalReferences(
-      state, testLedgerConfig, SlotNumber(10), verifyPoq = acceptAllPoq,
+      state, testLedgerConfig, SlotNumber(10),
+      verifyPoq = acceptAllPoq, verifyZk = acceptAllZkSig,
     )
     check:
       # Not selected because prerequisite condition is not yet satisfied
@@ -246,7 +255,8 @@ suite "chain/proposal":
       m.len == 1
 
     let refs = m.selectProposalReferences(
-      state, testLedgerConfig, SlotNumber(10), verifyPoq = acceptAllPoq,
+      state, testLedgerConfig, SlotNumber(10),
+      verifyPoq = acceptAllPoq, verifyZk = verifyZkSig,
     )
     check:
       # Transaction rejected from proposal
@@ -257,29 +267,32 @@ suite "chain/proposal":
       m.len == 0
 
   test "constructProposal selects from mempool, creates header, and signs with leader key":
-    var m = Mempool.init()
-    let tx = mkValidTxWithOps(1, 1)
-    check m.add(tx, SlotNumber(1)) == true
-
     let
-      genesis = testGenesisBlock()
+      validGenesisTx = testValidGenesisTx()
+      genesis = createGenesisBlock(validGenesisTx)
       gid = blockId(genesis.header)
-    var state = testGenesisLedgerState()
+    var chain = initTestChain(genesis, securityParam = 10)
+    var state = chain.ledger.state(gid).get
     state.feeMarket.executionBaseFee = 0
     state.feeMarket.storageGasPrice = 0
+    chain.ledger.commitUpdate(gid, state)
+
+    let tx = mkValidTxWithOps(1, 1)
+    check chain.mempool.add(tx, SlotNumber(1)) == true
 
     var pol = default(ProofOfLeadership)
     pol.leaderKey = testTxKeyPair.pubkey
 
-    let proposal = m.constructProposal(
-      tipLedgerState = state,
-      cfg = testLedgerConfig,
+    let proposal = chain.mempool.constructProposal(
+      consensus = chain.consensus,
+      blockStore = chain.blockStore,
+      ledger = chain.ledger,
       currentSlot = SlotNumber(10),
       parentBlock = gid,
       proofOfLeadership = pol,
       leaderSecKey = testTxKeyPair.seckey,
       verifyPoq = acceptAllPoq,
-    )
+    ).get
     check:
       proposal.header.slot == SlotNumber(10)
       proposal.header.parentBlock == gid
@@ -289,9 +302,229 @@ suite "chain/proposal":
       verify_signature(proposal.header, proposal.signature)
 
     # The proposal admits against the mempool it was built from.
-    let admittedBlk = admitProposal(proposal, m).expect("proposal admits")
+    let admittedBlk = admitProposal(proposal, chain.mempool).expect("proposal admits")
     check:
       admittedBlk.validTxs.len == 1
       admittedBlk.validTxs[0].hash == tx.hash
+
+  test "constructProposal filters occupied and expired uncles, keeps sibling-branch refs, and applies cleanly":
+    let
+      validGenesisTx = testValidGenesisTx()
+      genesis = createGenesisBlock(validGenesisTx)
+      gBlock = initGenesisBlock(validGenesisTx)
+    var chain = initTestChain(genesis, securityParam = 10, uncleWindowSlots = 6)
+    chain.switchToOnline()
+
+    # b1 at slot 1 (will be outside window [10 - 6 = 4, 10] when proposing at slot 10)
+    let
+      b1 = childBlock(gBlock.header, blockId(gBlock.header), 1, [])
+      uExpired = childBlock(b1.header, blockId(b1.header), 2, [], tag = 1)
+      b2 = childBlock(b1.header, blockId(b1.header), 4, [])
+      # uCarried (slot 5) will be referenced by canonical b3 -> its slot becomes occupied on B's chain
+      uCarried = childBlock(b2.header, blockId(b2.header), 5, [], tag = 2)
+      # uOnChainSlot (slot 7) shares slot 7 with canonical b3 -> occupied on B's chain
+      uOnChainSlot = childBlock(b2.header, blockId(b2.header), 7, [], tag = 3)
+      # uValid (slot 6) is referenced ONLY by competing sibling fork `siblingCarrier`, NOT on B's chain
+      uValid = childBlock(b2.header, blockId(b2.header), 6, [], tag = 4)
+      # uSameSlot (slot 10) is not strictly older than currentSlot (10) -> excluded
+      uSameSlot = childBlock(b2.header, blockId(b2.header), 10, [], tag = 5)
+    for blk in [b1, uExpired, b2, uCarried, uOnChainSlot, uValid, uSameSlot]:
+      check chain.tryApplyBlock(blk).isOk
+
+    let
+      b3 = childBlock(
+        b2.header, blockId(b2.header), 7, [],
+        [SignedHeader(header: uCarried.header, signature: uCarried.signature)])
+      siblingCarrier = childBlock(
+        b2.header, blockId(b2.header), 8, [],
+        [SignedHeader(header: uValid.header, signature: uValid.signature)], tag = 9)
+    check:
+      chain.tryApplyBlock(b3).isOk
+      chain.tryApplyBlock(siblingCarrier).isOk
+
+    var pol = default(ProofOfLeadership)
+    pol.leaderKey = testTxKeyPair.pubkey
+
+    # Omit verifyPoq to exercise default parameter; both uValid (slot 6) and
+    # siblingCarrier (slot 8) are valid uncles off b2 on b3's chain.
+    let proposal = chain.mempool.constructProposal(
+      consensus = chain.consensus,
+      blockStore = chain.blockStore,
+      ledger = chain.ledger,
+      currentSlot = SlotNumber(10),
+      parentBlock = blockId(b3.header),
+      proofOfLeadership = pol,
+      leaderSecKey = testTxKeyPair.seckey,
+    ).get
+    check:
+      proposal.uncleHeaders.len == 2
+      proposal.uncleHeaders[0].header == uValid.header
+      proposal.uncleHeaders[1].header == siblingCarrier.header
+
+    let admitted = admitProposal(proposal, chain.mempool).expect("proposal admits")
+    check:
+      chain.tryApplyProposalBlock(admitted).isOk
+      chain.consensus.canonicalTip.id == blockId(proposal.header)
+
+    # Unknown parent or currentSlot <= parentSlot returns explicit ProposalError
+    var unknownParent: BlockId
+    unknownParent[0] = 0xfe
+    check:
+      chain.mempool.constructProposal(
+        consensus = chain.consensus,
+        blockStore = chain.blockStore,
+        ledger = chain.ledger,
+        currentSlot = SlotNumber(11),
+        parentBlock = unknownParent,
+        proofOfLeadership = pol,
+        leaderSecKey = testTxKeyPair.seckey,
+      ).error == ProposalError.UnknownParent
+      chain.mempool.constructProposal(
+        consensus = chain.consensus,
+        blockStore = chain.blockStore,
+        ledger = chain.ledger,
+        currentSlot = proposal.header.slot,
+        parentBlock = blockId(proposal.header),
+        proofOfLeadership = pol,
+        leaderSecKey = testTxKeyPair.seckey,
+      ).error == ProposalError.SlotNotAfterParent
+      chain.mempool.selectProposalReferences(
+        chain.ledger.state(blockId(proposal.header)).get,
+        testLedgerConfig,
+        proposal.header.slot,
+        verifyPoq = acceptAllPoq,
+        verifyZk = acceptAllZkSig,
+      ).len == 0
+
+  test "selectProposalReferences sorts by descending priority tip and promotes unconfirmed children":
+    var cid: ChannelId
+    cid[0] = 88
+    let
+      uLow = mkUtxo(value = 100, pkSeed = 1, opIdSeed = 10)
+      uMid = mkUtxo(value = 200, pkSeed = 2, opIdSeed = 11)
+      uHigh = mkUtxo(value = 600, pkSeed = 3, opIdSeed = 12)
+      uParent = mkUtxo(value = 500, pkSeed = 4, opIdSeed = 13)
+      uChan = mkUtxo(value = 400, pkSeed = 5, opIdSeed = 14)
+      voucher = block:
+        var v: RewardVoucher
+        v[0] = 1
+        v
+      # One committed voucher and a 400 pool: the claim mints a 400 note.
+      leader = LeaderState.init().recordBlockLeader(voucher)
+        .addPendingRewards(400).addEpochVouchers().get
+    var state = testGenesisLedgerState()
+    state.feeMarket.executionBaseFee = 0
+    state.feeMarket.storageGasPrice = 0
+    state.cryptarchiaLedger = state.cryptarchiaLedger.insertMintedUtxos(
+      [uLow, uMid, uHigh, uParent, uChan])
+    state.mantleLedger = seedMantle(
+      cid, [testTxKeyPair.pubkey], owned = [uChan], transferThreshold = 1)
+    state.cryptarchiaLedger.leader = leader
+
+    let
+      pk = mkZkPubKey(9)
+      # ChannelWithdraw (tip 0) releases uChan, unlocking txSpendChan (tip 250)
+      withdrawMtx = MantleTx(ops: @[createChannelWithdrawOp(ChannelWithdrawPayload(
+        channel: cid, inputs: Inputs(noteIds: @[uChan.id])))])
+      withdrawHash = mantleTxHash(withdrawMtx).get
+      withdrawProof = ChannelMultiSigProof(
+        signatures: @[sign(testTxKeyPair.seckey, withdrawHash)],
+        indexes: @[ChannelKeyIndex(0)],
+      )
+      txWithdraw = mkValidTx(mkHashedSignedTx(
+        SignedMantleTx(
+          tx: withdrawMtx,
+          opProofs: @[OpProof(
+            kind: opfChannelWithdraw, channelWithdrawOpProof: withdrawProof)]),
+        withdrawHash))
+      (txSpendChan, _) = mkTrivialSignedTransfer(
+        [uChan.id], [Note(value: 150, zkPublicKey: pk)])
+      # Arrival order: low (tip 10), parent (tip 50 -> creates 450), child (spends 450 -> tip 300),
+      # withdraw (tip 0 -> releases uChan), spendChan (spends uChan -> tip 250), mid (tip 100), high (tip 500)
+      (txLow, _) = mkTrivialSignedTransfer([uLow.id], [Note(value: 90, zkPublicKey: pk)])
+      (txParent, parentOuts) = mkTrivialSignedTransfer([uParent.id], [Note(value: 450, zkPublicKey: pk)])
+      (txChild, _) = mkTrivialSignedTransfer([parentOuts[0]], [Note(value: 150, zkPublicKey: pk)])
+      (txMid, _) = mkTrivialSignedTransfer([uMid.id], [Note(value: 100, zkPublicKey: pk)])
+      (txHigh, _) = mkTrivialSignedTransfer([uHigh.id], [Note(value: 100, zkPublicKey: pk)])
+      # LeaderClaim (tip 0) mints the reward note, unlocking txSpendReward (tip 300)
+      claim = LeaderClaimPayload(
+        rewardsRoot: root(leader.voucherTree), voucherNullifier: fe(7), publicKey: pk)
+      txClaim = mkValidTx(SignedMantleTx(
+        tx: MantleTx(ops: @[createLeaderClaimOp(claim)]),
+        opProofs: @[OpProof(
+          kind: opfLeaderClaim, proofOfClaimProof: default(ProofOfClaimProof))]))
+      rewardNote = Utxo(
+        opId: opId(claim), outputIndex: 0, note: Note(value: 400, zkPublicKey: pk))
+      (txSpendReward, _) = mkTrivialSignedTransfer(
+        [rewardNote.id], [Note(value: 100, zkPublicKey: pk)])
+
+    var m = Mempool.init()
+    for tx in [txLow, txParent, txChild, txWithdraw, txSpendChan, txMid, txHigh, txClaim, txSpendReward]:
+      check m.add(tx, SlotNumber(1))
+
+    # Expected order:
+    # 1. txHigh (tip 500)
+    # 2. txMid (tip 100)
+    # 3. txParent (tip 50) -> unlocks txChild (tip 300)
+    # 4. txChild (tip 300 > txLow's 10)
+    # 5. txLow (tip 10)
+    # 6. txWithdraw (tip 0) -> releases uChan, unlocking txSpendChan (tip 250)
+    # 7. txSpendChan (tip 250)
+    # 8. txClaim (tip 0, after txWithdraw by arrival) -> mints 400, unlocking txSpendReward (tip 300)
+    # 9. txSpendReward (tip 300)
+    let refs = m.selectProposalReferences(
+      state, testLedgerConfig, SlotNumber(10),
+      verifyPoq = acceptAllPoq, verifyZk = acceptAllZkSig)
+    check refs == @[
+      txHigh.hash, txMid.hash, txParent.hash, txChild.hash,
+      txLow.hash, txWithdraw.hash, txSpendChan.hash,
+      txClaim.hash, txSpendReward.hash,
+    ]
+
+  test "selectProposalReferences skips transactions that overflow uint64 tip, reward, or cumulative fee bounds":
+    const half = uint64.high div 2
+    let
+      uBig1 = mkUtxo(value = uint64.high, pkSeed = 1, opIdSeed = 21)
+      uBig2 = mkUtxo(value = uint64.high, pkSeed = 1, opIdSeed = 22)
+      uRewardOver = mkUtxo(value = uint64.high, pkSeed = 2, opIdSeed = 23)
+      uHalf1 = mkUtxo(value = half + 100, pkSeed = 3, opIdSeed = 24)
+      uHalf2 = mkUtxo(value = half + 90, pkSeed = 4, opIdSeed = 25)
+    var state = testGenesisLedgerState()
+    state.feeMarket.executionBaseFee = 0
+    state.feeMarket.storageGasPrice = 0
+    state.cryptarchiaLedger = state.cryptarchiaLedger.insertMintedUtxos(
+      [uBig1, uBig2, uRewardOver, uHalf1, uHalf2])
+
+    let
+      pk = mkZkPubKey(9)
+      # 1. balance = 2 * uint64.high - 10 > uint64.high -> narrow to uint64 tip fails
+      (txSingleOverflow, _) = mkTrivialSignedTransfer(
+        [uBig1.id, uBig2.id], [Note(value: 10, zkPublicKey: pk)])
+      # 2. tip = uint64.high - 1 -> fits uint64, but leaderShare + tip overflows creditBlockRewards
+      (txRewardOverflow, _) = mkTrivialSignedTransfer(
+        [uRewardOver.id], [Note(value: 1, zkPublicKey: pk)])
+      # 3. tip = half + 90 -> valid on its own
+      (txHalf1, _) = mkTrivialSignedTransfer(
+        [uHalf1.id], [Note(value: 10, zkPublicKey: pk)])
+      # 4. tip = half + 80 -> valid on its own, but (half + 90) + (half + 80) overflows totalFeeTip
+      (txHalf2, _) = mkTrivialSignedTransfer(
+        [uHalf2.id], [Note(value: 10, zkPublicKey: pk)])
+
+    var m = Mempool.init()
+    for tx in [txSingleOverflow, txRewardOverflow, txHalf1, txHalf2]:
+      check m.add(tx, SlotNumber(1))
+
+    let refs = m.selectProposalReferences(
+      state, testLedgerConfig, SlotNumber(10),
+      verifyPoq = acceptAllPoq, verifyZk = acceptAllZkSig)
+    check:
+      refs == @[txHalf1.hash]
+      state.tryApplyTxns(
+        [txRewardOverflow], SlotNumber(10), default(BlockId),
+        testLedgerConfig, acceptAllPoq, acceptAllZkSig).error ==
+        LedgerError.GasOverflow
+      state.tryApplyTxns(
+        [txHalf1], SlotNumber(10), default(BlockId),
+        testLedgerConfig, acceptAllPoq, acceptAllZkSig).isOk
 
 {.pop.}

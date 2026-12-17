@@ -67,7 +67,9 @@ func blockInfo*(localTree: LocalTree, blockId: BlockId): Opt[BlockInfo] =
 # `ibd_server` walks ancestry back to peer `knownBlocks` and `checkViability` relies on
 # `hasBlock` returning `AlreadyApplied` before the `slot <= LIB.slot` `UnviableFork` check.
 # Once persistent header/block storage lands, sever `fromNode.parent = nil` and evict
-# canonical `< LIB` nodes so `LocalTree` only holds the volatile tree rooted at LIB (~O(k)).
+# canonical `< LIB` nodes so `LocalTree` only holds the volatile tree rooted at LIB (~O(k)),
+# and consider replacing `unfinalizedIdsByHeight` with `children: seq[BlockNode]` on `BlockNode`
+# for direct O(children) / O(pruned) traversal.
 proc pruneForks*(localTree: LocalTree, newImmId: BlockId,
     oldImmHeight: BlockNumber): seq[BlockId] =
   var pruned: seq[BlockId]
@@ -130,6 +132,15 @@ func parentOf*(localTree: LocalTree, blockId: BlockId): Opt[BlockId] =
     if node.parent != nil:
       return Opt.some(node.parent.id)
   Opt.none(BlockId)
+
+iterator unfinalizedChildrenOf*(localTree: LocalTree, parentId: BlockId): BlockInfo =
+  ## Yields children of `parentId` at `height > latestImmutable.height`.
+  localTree.blocksById.withValue(parentId, parentNode):
+    localTree.unfinalizedIdsByHeight.withValue(parentNode.height + 1'u64, ids):
+      for id in ids[]:
+        localTree.blocksById.withValue(id, node):
+          if node.parent == parentNode[]:
+            yield BlockInfo(id: node.id, slot: node.slot, height: node.height)
 
 func hasBlock*(localTree: LocalTree, blockId: BlockId): bool =
   localTree.blocksById.hasKey(blockId)
