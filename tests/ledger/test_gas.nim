@@ -13,6 +13,7 @@ import
   bearssl/rand,
   libp2p/crypto/ed25519/ed25519,
   ../../logos_chain/ledger/ledger,
+  ../../logos_chain/core/era/schedule,
   ../../logos_chain/core/types,
   ../../logos_chain/core/crypto/hashing,
   ../zk/zksign_helpers,
@@ -20,15 +21,37 @@ import
   ./test_helpers,
   ../core/mantle/test_helpers
 
+const
+  # The market sections of `testLedgerConfig`: the values of the spec tables.
+  testExecution = testEraRecord().executionMarket
+  testStorage = testEraRecord().storageMarket
+  specQ = testExecution.emaSmoothingFactor
+  specPhi = testExecution.feeAdjustmentRate
+  specTarget = testExecution.maxGasPerBlock div 2
+  specBeta = testStorage.emaSmoothingFactor
+  specAlpha = testStorage.maxAdjustmentFactor
+
+func marketRecord(): EraParameters =
+  ## The test record with four distinct market ratios and `G_max` = 1000.
+  var record = testEraRecord()
+  record.executionMarket = ExecutionMarketParameters(
+    maxGasPerBlock: 1000,
+    feeAdjustmentRate: Ratio(num: 1, den: 5),
+    emaSmoothingFactor: Ratio(num: 3, den: 4))
+  record.storageMarket = StorageMarketParameters(
+    maxAdjustmentFactor: Ratio(num: 1, den: 4),
+    emaSmoothingFactor: Ratio(num: 1, den: 3))
+  record
+
 func sentinelProof(): ProofOfLeadership =
   # All-default fields form the genesis sentinel, which bypasses leader-proof
   # verification — lets these tests drive the epoch pipeline without a VK.
   ProofOfLeadership()
 
-proc mkState(utxos: openArray[Utxo]): LedgerState =
+proc mkState(
+    utxos: openArray[Utxo], cfg = testLedgerConfig): LedgerState =
   LedgerState.fromUtxos(
-    utxos, default(FieldElement), testSdpRegistry(), testLedgerConfig
-  ).expect("seed")
+    utxos, default(FieldElement), testSdpRegistry(), cfg).expect("seed")
 
 proc mkFixtureTransferTx(input: Utxo): ValidSignedMantleTx =
   ## The exact tx shape the committed zksign fixture proof was generated for
@@ -59,37 +82,46 @@ func mkInscribeTx(
   mkValidTx(mkHashedSignedTx(stx, txHash))
 
 suite "gas: per-operation execution gas":
-  test "each op kind against its Gas Determination constant":
-    check:
-      execution_gas(defaultOpForOpcode(OpTransfer).get, 0) == Gas(590)
-      execution_gas(defaultOpForOpcode(OpChannelInscribe).get, 0) == Gas(59)
-      execution_gas(defaultOpForOpcode(OpChannelConfig).get, 1) == Gas(59)
-      execution_gas(defaultOpForOpcode(OpChannelDeposit).get, 0) == Gas(590)
-      execution_gas(defaultOpForOpcode(OpChannelWithdraw).get, 1) == Gas(59)
-      execution_gas(defaultOpForOpcode(OpChannelTransfer).get, 1) == Gas(59)
-      execution_gas(defaultOpForOpcode(OpSdpDeclare).get, 0) == Gas(649)
-      execution_gas(defaultOpForOpcode(OpSdpWithdraw).get, 0) == Gas(590)
-      execution_gas(defaultOpForOpcode(OpSdpActive).get, 0) == Gas(590)
-      execution_gas(defaultOpForOpcode(OpLeaderClaim).get, 0) == Gas(580)
+  test "each op kind takes its own field of the gas profile":
+    # Distinct values, so a swapped case arm fails.
+    const profile = GasProfile(
+      transfer: 101, channelConfig: 102, channelInscribe: 103,
+      channelDeposit: 104, channelWithdraw: 105, channelTransfer: 106,
+      sdpDeclare: 107, sdpWithdraw: 108, sdpActive: 109, leaderClaim: 110,
+      claimPowReward: 111)
+    for (opcode, expected) in [
+        (OpTransfer, profile.transfer),
+        (OpChannelConfig, profile.channelConfig),
+        (OpChannelInscribe, profile.channelInscribe),
+        (OpChannelDeposit, profile.channelDeposit),
+        (OpChannelWithdraw, profile.channelWithdraw),
+        (OpChannelTransfer, profile.channelTransfer),
+        (OpSdpDeclare, profile.sdpDeclare),
+        (OpSdpWithdraw, profile.sdpWithdraw),
+        (OpSdpActive, profile.sdpActive),
+        (OpLeaderClaim, profile.leaderClaim),
+        (OpClaimPowReward, profile.claimPowReward)]:
+      # A threshold of 1 keeps the scaled ops at their field value.
+      check execution_gas(defaultOpForOpcode(opcode).get, 1, profile).get ==
+        expected
 
   test "channel config/withdraw/transfer scale with the multisig threshold":
-    let
-      cfg = defaultOpForOpcode(OpChannelConfig).get
-      wdr = defaultOpForOpcode(OpChannelWithdraw).get
-      trf = defaultOpForOpcode(OpChannelTransfer).get
+    for opcode in [OpChannelConfig, OpChannelWithdraw, OpChannelTransfer]:
+      let op = defaultOpForOpcode(opcode).get
+      check:
+        execution_gas(op, 0, testGasProfile).get == Gas(0)
+        execution_gas(op, 1, testGasProfile).get == Gas(59)
+        execution_gas(op, 3, testGasProfile).get == Gas(177)
+        execution_gas(op, uint16.high, testGasProfile).get == Gas(3_866_565)
+
+  # Fails when the product wraps: 2^63 * 2 is 0 in `uint64`.
+  test "execution_gas is none when the channel gas times the threshold wraps":
+    var profile = testGasProfile
+    profile.channelConfig = 1'u64 shl 63
+    let op = defaultOpForOpcode(OpChannelConfig).get
     check:
-      execution_gas(cfg, 0) == Gas(0)
-      execution_gas(cfg, 1) == Gas(59)
-      execution_gas(cfg, 3) == Gas(177)
-      execution_gas(cfg, uint16.high) == Gas(3_866_565)
-      execution_gas(wdr, 0) == Gas(0)
-      execution_gas(wdr, 1) == Gas(59)
-      execution_gas(wdr, 3) == Gas(177)
-      execution_gas(wdr, uint16.high) == Gas(3_866_565)
-      execution_gas(trf, 0) == Gas(0)
-      execution_gas(trf, 1) == Gas(59)
-      execution_gas(trf, 3) == Gas(177)
-      execution_gas(trf, uint16.high) == Gas(3_866_565)
+      execution_gas(op, 1, profile).get == Gas(1'u64 shl 63)
+      execution_gas(op, 2, profile).isNone
 
 suite "gas: fee-market genesis state":
   test "FeeMarket.init opens both markets at price 1, counters at 0":
@@ -106,10 +138,10 @@ suite "gas: fee-market genesis state":
 suite "gas: execution market update":
   test "sub-target block cannot push the base fee below 1":
     check:
-      update_g_avg(0, 590) == Gas(59)
-      update_base_fee(1, 59) == GasPrice(1)
+      update_g_avg(0, 590, specQ) == Gas(59)
+      update_base_fee(1, 59, specPhi, specTarget) == GasPrice(1)
     let m = FeeMarket(averageExecutionGas: 0, executionBaseFee: 1)
-      .updateExecutionMarket(590)
+      .updateExecutionMarket(590, testExecution)
     check:
       m.averageExecutionGas == Gas(59)
       m.executionBaseFee == GasPrice(1)
@@ -119,7 +151,7 @@ suite "gas: execution market update":
     # block would floor the genesis fee to an absorbing 0.
     var m = FeeMarket.init()
     for _ in 0 ..< 100:
-      m = m.updateExecutionMarket(0)
+      m = m.updateExecutionMarket(0, testExecution)
     check:
       m.averageExecutionGas == Gas(0)
       m.executionBaseFee == GasPrice(1)
@@ -127,55 +159,97 @@ suite "gas: execution market update":
   test "sustained full blocks raise the base fee off its floor":
     var m = FeeMarket.init()
     for _ in 0 ..< 100:
-      m = m.updateExecutionMarket(MAX_EXECUTION_GAS_PER_BLOCK)
+      m = m.updateExecutionMarket(testExecution.maxGasPerBlock, testExecution)
     check m.executionBaseFee > GasPrice(1)
 
   test "at-target block holds the base fee near its previous value":
     check:
-      update_g_avg(0, 3_193_460) == Gas(319_346)
-      update_base_fee(1000, 319_346) == GasPrice(900)
+      update_g_avg(0, 3_193_460, specQ) == Gas(319_346)
+      update_base_fee(1000, 319_346, specPhi, specTarget) == GasPrice(900)
     let m = FeeMarket(averageExecutionGas: 0, executionBaseFee: 1000)
-      .updateExecutionMarket(3_193_460)
+      .updateExecutionMarket(3_193_460, testExecution)
     check:
       m.averageExecutionGas == Gas(319_346)
       m.executionBaseFee == GasPrice(900)
 
   test "zero base fee is absorbing":
-    check update_base_fee(0, 12_345) == GasPrice(0)
+    check update_base_fee(0, 12_345, specPhi, specTarget) == GasPrice(0)
     let m = FeeMarket(averageExecutionGas: 500, executionBaseFee: 0)
-      .updateExecutionMarket(1000)
+      .updateExecutionMarket(1000, testExecution)
     check m.executionBaseFee == GasPrice(0)
+
+  # Fails when the step uses fixed ratios or a fixed `G_max`, or rounds the
+  # fee down: the third step needs the round-up to give 104.
+  test "updateExecutionMarket follows q, phi and G_max of the record":
+    # q = 3/4, phi = 1/5, G_max = 1000, so G_target = 500.
+    let p = marketRecord().executionMarket
+    var m = FeeMarket(averageExecutionGas: 400, executionBaseFee: 100)
+    # G_avg = (1*800 + 3*400) div 4 = 500.
+    # fee = ceil(100 * (4*500 + 1*500) / (5*500)) = 100.
+    m = m.updateExecutionMarket(800, p)
+    check:
+      m.averageExecutionGas == Gas(500)
+      m.executionBaseFee == GasPrice(100)
+    # G_avg = (1*1000 + 3*500) div 4 = 625. fee = ceil(100 * 2625 / 2500).
+    m = m.updateExecutionMarket(1000, p)
+    check:
+      m.averageExecutionGas == Gas(625)
+      m.executionBaseFee == GasPrice(105)
+    # G_avg = 1875 div 4 = 468. fee = ceil(105 * 2468 / 2500) = ceil(103.656).
+    m = m.updateExecutionMarket(0, p)
+    check:
+      m.averageExecutionGas == Gas(468)
+      m.executionBaseFee == GasPrice(104)
 
 suite "gas: storage market update":
   test "zero usage holds the price (hold guard)":
     check:
-      update_usage(0, 0) == Gas(0)
-      update_storage_price(7, 0, 0) == GasPrice(7)
+      update_usage(0, 0, specBeta) == Gas(0)
+      update_storage_price(7, 0, 0, specAlpha) == GasPrice(7)
 
   test "high consumption clamps the price up":
     check:
-      update_usage(1000, 0) == Gas(500)
-      update_storage_price(1000, 1000, 500) == GasPrice(1125)
+      update_usage(1000, 0, specBeta) == Gas(500)
+      update_storage_price(1000, 1000, 500, specAlpha) == GasPrice(1125)
 
   test "zero consumption clamps the price down":
     check:
-      update_usage(0, 1000) == Gas(500)
-      update_storage_price(1000, 0, 500) == GasPrice(875)
+      update_usage(0, 1000, specBeta) == Gas(500)
+      update_storage_price(1000, 0, 500, specAlpha) == GasPrice(875)
 
   test "mid-range consumption tracks the ratio":
     check:
-      update_usage(600, 500) == Gas(550)
-      update_storage_price(1000, 600, 550) == GasPrice(1091) # ceil(600000/550)
+      update_usage(600, 500, specBeta) == Gas(550)
+      # ceil(600000/550)
+      update_storage_price(1000, 600, 550, specAlpha) == GasPrice(1091)
 
   test "the genesis price is a floor that heavy usage can still leave":
     check:
-      update_storage_price(1, 0, 500) == GasPrice(1) # ceil(7/8), not 0
-      update_storage_price(1, 1000, 500) == GasPrice(2) # ceil(9/8), not 1
+      update_storage_price(1, 0, 500, specAlpha) == GasPrice(1) # ceil(7/8), not 0
+      update_storage_price(1, 1000, 500, specAlpha) == GasPrice(2) # ceil(9/8), not 1
+
+  # Fails when the step uses fixed ratios, or when `update_usage` swaps the
+  # weights of the latest usage and the previous usage.
+  test "the storage step follows alpha and beta":
+    let
+      storage = marketRecord().storageMarket
+      beta = storage.emaSmoothingFactor # 1/3, the weight of the latest usage
+      alpha = storage.maxAdjustmentFactor # 1/4
+    check:
+      # (1*100 + 2*300) div 3.
+      update_usage(100, 300, beta) == Gas(233)
+      update_storage_price(101, 0, 0, alpha) == GasPrice(101)
+      # 4*60 <= 3*100: ceil(101 * 3 / 4).
+      update_storage_price(101, 60, 100, alpha) == GasPrice(76)
+      # 4*130 >= 5*100: ceil(101 * 5 / 4).
+      update_storage_price(101, 130, 100, alpha) == GasPrice(127)
+      # ceil(101 * 110 / 100).
+      update_storage_price(101, 110, 100, alpha) == GasPrice(112)
 
   test "updateStorageMarket consumes and resets the epoch counter":
     let m = FeeMarket(
       storageGasEma: 500, storageGasPrice: 1000, storageGasConsumedInEpoch: 600)
-      .updateStorageMarket()
+      .updateStorageMarket(testStorage)
     check:
       m.storageGasEma == Gas(550)
       m.storageGasPrice == GasPrice(1091)
@@ -186,13 +260,13 @@ suite "gas: storage market update":
     # usage holds.
     let held = FeeMarket(
       storageGasEma: 0, storageGasPrice: 1000, storageGasConsumedInEpoch: 0)
-      .updateStorageMarket()
+      .updateStorageMarket(testStorage)
     check:
       held.storageGasEma == Gas(0)
       held.storageGasPrice == GasPrice(1000)
     let clamped = FeeMarket(
       storageGasEma: 800, storageGasPrice: 1000, storageGasConsumedInEpoch: 0)
-      .updateStorageMarket()
+      .updateStorageMarket(testStorage)
     check:
       clamped.storageGasEma == Gas(400)
       clamped.storageGasPrice == GasPrice(875)
@@ -202,7 +276,8 @@ suite "gas: tx execution gas and block limit":
     # Two transfer ops would sum to 1180; driven here with Ed25519-signable
     # channel-inscribe ops, since transfers need a prover fixture.
     let transferOp = defaultOpForOpcode(OpTransfer).get
-    check execution_gas(transferOp, 0) + execution_gas(transferOp, 0) == Gas(1180)
+    check execution_gas(transferOp, 0, testGasProfile).get +
+      execution_gas(transferOp, 0, testGasProfile).get == Gas(1180)
 
     let
       rng = HmacDrbgContext.new()
@@ -229,7 +304,7 @@ suite "gas: tx execution gas and block limit":
       r = s.tryApplyTx(
         vtx, epoch = EpochNumber(0), slot = 0'u64, cfg = testLedgerConfig, verifyPoq = acceptAllPoq)
     check r.isOk
-    let mf = s.mandatory_fees(vtx)
+    let mf = s.mandatory_fees(vtx, testGasProfile)
     check:
       mf.isOk
       mf.get.executionGas == Gas(118)
@@ -266,15 +341,10 @@ suite "gas: tx execution gas and block limit":
       vtx, epoch = EpochNumber(0), slot = 0'u64, cfg = testLedgerConfig, verifyPoq = acceptAllPoq)
     check r.isOk
     # 0 for the JIT config, plus 2 × 59 for the 2-of-2 config.
-    check txExecutionGas(vtx).get == Gas(118)
+    check txExecutionGas(vtx, testGasProfile).get == Gas(118)
 
-  test "per-block execution gas limit constant and accumulator overflow":
-    # The TooMuchExecutionGas branch fires when the block's summed execution
-    # gas exceeds MAX_EXECUTION_GAS_PER_BLOCK; tripping it end-to-end needs
-    # ~57k verified ops, so the arithmetic path is exercised directly here.
+  test "gas accumulator overflow":
     check:
-      MAX_EXECUTION_GAS_PER_BLOCK == Gas(3_193_460)
-      checkedAdd(MAX_EXECUTION_GAS_PER_BLOCK, 1'u64).isSome
       checkedAdd(uint64.high, 1'u64).isNone
       checkedMul(1000'u64, 1000'u64).isSome
       checkedMul(uint64.high, 2'u64).isNone
@@ -370,7 +440,7 @@ suite "gas: storage accumulation and epoch rotation":
     s.feeMarket.executionBaseFee = 2
     s.feeMarket.storageGasPrice = 3
     let
-      mf = s.mandatory_fees(tx).expect(
+      mf = s.mandatory_fees(tx, testGasProfile).expect(
         "mandatory_fees should return fee breakdown (totalCost, executionGas, storageGas) for signed mantle tx"
       )
       expectedCost = (mf.executionGas * 2) + (mf.storageGas * 3)
@@ -385,7 +455,7 @@ suite "gas: storage accumulation and epoch rotation":
     var s = mkState(@[])
     s.feeMarket.executionBaseFee = 2
     s.feeMarket.storageGasPrice = 3
-    check s.mandatory_fees(tx).get.totalCost == GasCost(1_858)
+    check s.mandatory_fees(tx, testGasProfile).get.totalCost == GasCost(1_858)
 
   test "advanceEpochAndMarket rotates storage market and advances epoch without proof":
     var s = mkState(@[])
@@ -395,5 +465,50 @@ suite "gas: storage accumulation and epoch rotation":
       advanced.epochs.activeEpoch.epoch == 3
       advanced.feeMarket.storageGasEma == Gas(100) # 800 → 400 → 200 → 100
       advanced.feeMarket.storageGasConsumedInEpoch == Gas(0)
+
+suite "gas: era record wiring":
+  # Fails when a block or an epoch step reads fixed ratios, or the ratios of
+  # the other market: with `phi` and `alpha` swapped the price is 81.
+  test "a block and an epoch follow the four market ratios of the record":
+    let cfg = testLedgerConfigOf(marketRecord())
+    var s = mkState(@[], cfg)
+    s.feeMarket = FeeMarket(
+      averageExecutionGas: 625, executionBaseFee: 105,
+      storageGasEma: 300, storageGasPrice: 101, storageGasConsumedInEpoch: 100)
+    # An empty block: the third step of the execution market test.
+    s = s.tryApplyTxns(
+      @[], slot = 1'u64, blockId = default(Hash32), cfg = cfg,
+      verifyPoq = acceptAllPoq).expect("applied")
+    check:
+      s.feeMarket.averageExecutionGas == Gas(468)
+      s.feeMarket.executionBaseFee == GasPrice(104)
+    # Epoch 0 ends: usage (1*100 + 2*300) div 3 = 233. 4*100 <= 3*233, so
+    # the price is ceil(101 * 3 / 4).
+    s = s.advanceEpochAndMarket(100, cfg).expect("advanced")
+    check:
+      s.feeMarket.storageGasEma == Gas(233)
+      s.feeMarket.storageGasPrice == GasPrice(76)
+
+  # Fails when the block limit is a fixed value: 1180 is below 3,193,460.
+  test "tryApplyTxns limits the block gas to G_max of the record":
+    # Two transactions of 590 gas each, against G_max = 1000. A second
+    # transfer has no proof fixture, so the transactions are inscriptions
+    # at the transfer gas.
+    var record = marketRecord()
+    record.gasProfile.channelInscribe = 590
+    let
+      rng = HmacDrbgContext.new()
+      cfg = testLedgerConfigOf(record)
+      txs = [mkInscribeTx(rng, mkChannelId(1)), mkInscribeTx(rng, mkChannelId(2))]
+    var s = mkState(@[], cfg)
+    s.feeMarket.executionBaseFee = 0
+    s.feeMarket.storageGasPrice = 0
+    check:
+      s.tryApplyTxns(
+        txs.toOpenArray(0, 0), slot = 1'u64, blockId = default(Hash32),
+        cfg = cfg, verifyPoq = acceptAllPoq).isOk
+      s.tryApplyTxns(
+        txs, slot = 1'u64, blockId = default(Hash32), cfg = cfg,
+        verifyPoq = acceptAllPoq).error == TooMuchExecutionGas
 
 {.pop.}

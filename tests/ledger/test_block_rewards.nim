@@ -10,8 +10,13 @@
 
 import
   unittest2,
+  ../../logos_chain/core/era/parameters,
   ../../logos_chain/core/mantle/[gas, primitives],
   ../../logos_chain/ledger/[balance, block_rewards, types]
+
+# The block rewards of the test record hold the values of the integer
+# formulation of the spec.
+from ./test_helpers import testBlockRewards
 
 template checkReward(
     totalStake: uint64,
@@ -19,7 +24,7 @@ template checkReward(
     lastBurnedFee: GasCost,
     expectedLeader, expectedBlend: Value,
 ) =
-  let r = block_reward(totalStake, sumFees, lastBurnedFee)
+  let r = block_reward(totalStake, sumFees, lastBurnedFee, testBlockRewards)
   check:
     r.leader == expectedLeader
     r.blend == expectedBlend
@@ -56,6 +61,55 @@ suite "block rewards: emission vectors":
 
   test "an empty window with zero stake still emits":
     checkReward(0'u64, u128(0), GasCost(0), 38'u64, 57'u64)
+
+suite "block rewards: values of the era record":
+  # Fails when the split reads fixed values: they give 57 and 38 here.
+  test "block_reward follows every field of the record":
+    let
+      p = BlockRewardsParameters(
+        stakeTarget: 1000,
+        emissionFactorScale: 100,
+        feeAverageNumerator: 1,
+        maxEmissionPerBlock: Ratio(num: 3, den: 2),
+        blendShare: Ratio(num: 1, den: 3))
+      # a = min(1000 + 50 - 1000, 100) = 50. num = 3*50 + 2*50*10 = 1150.
+      # den = 2*100*3 = 600. blend = 1150 div 600, leader = 2300 div 600.
+      r = block_reward(1000, u128(50), GasCost(10), p)
+    check:
+      r.blend == 1'u64
+      r.leader == 3'u64
+
+  # Each case fails with 128-bit arithmetic. In the first, the term
+  # `fee_average_numerator * sum_fees` is above 2^128. In the second, the
+  # reward numerator times the share numerator is above 2^128.
+  test "block_reward is exact past 128 bits":
+    const
+      d32 = uint32.high
+      u64 = uint64.high
+    let
+      # a = A_SCALE: a large `fee_average_numerator`.
+      inflation = block_reward(
+        0, u128(120) * u128(u64), u64,
+        BlockRewardsParameters(
+          stakeTarget: 0,
+          emissionFactorScale: u64,
+          feeAverageNumerator: u64,
+          maxEmissionPerBlock: Ratio(num: d32, den: 1),
+          blendShare: Ratio(num: 1, den: d32)))
+      # a = 0: no fee term, and the stake is at the target.
+      recycling = block_reward(
+        1000, u128(0), u64,
+        BlockRewardsParameters(
+          stakeTarget: 1000,
+          emissionFactorScale: u64,
+          feeAverageNumerator: 0,
+          maxEmissionPerBlock: Ratio(num: 1, den: d32),
+          blendShare: Ratio(num: 1, den: d32)))
+    check:
+      inflation.blend == 1'u64
+      inflation.leader == 4_294_967_294'u64
+      recycling.blend == 4_294_967_297'u64
+      recycling.leader == 18_446_744_069_414_584_318'u64
 
 suite "block rewards: fee window":
   test "an empty window sums to zero":

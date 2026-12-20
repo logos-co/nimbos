@@ -11,15 +11,12 @@ import
   results, stint,
   ./poseidon2/hasher
 
+from ../core/crypto/types import Bn254POrder
 from ../core/utils import Ratio
 
 export results, Ratio
 
 const
-  ## BN254 scalar field order.
-  Bn254POrder* = UInt256.fromHex(
-    "0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001")
-
   # https://github.com/logos-co/logos-lips/blob/a35a3dca7bf1c7f134e3bbc8d2d057965c4bdb3d/docs/blockchain/raw/cryptarchia-proof-of-leadership.md#lottery-approximation
   ## Precomputed (t₀_constant, t₁_constant) per supported `f`, as pinned in
   ## the PoL spec appendix: t₀_constant = ⌊p·(−ln(1−f))⌋,
