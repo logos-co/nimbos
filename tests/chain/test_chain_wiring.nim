@@ -232,7 +232,7 @@ suite "chain/epoch wiring (devnet deployment settings)":
       chain.currentWallclockSlot() + TxMaturitySlots,
       verifyPoq = verifyProofOfQuota,
       verifyZk = verifyZkSig,
-    )
+    ).get
     check:
       refs.len == 1
       refs[0] == txHash
@@ -358,7 +358,7 @@ suite "chain/epoch wiring (devnet deployment settings)":
     let refs = chain.mempool.selectProposalReferences(
       tipState, ledgerConfig(ds), SlotNumber(6500),
       verifyPoq = verifyProofOfQuota, verifyZk = verifyZkSig,
-    )
+    ).get
     check:
       refs.len == 1
       refs[0] == tx.hash

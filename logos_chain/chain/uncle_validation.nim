@@ -25,6 +25,9 @@ type UncleError* {.pure.} = enum
   InvalidSignature ## σ_U does not verify over U under its leader key
   InvalidProof ## PoL of U fails against the parent state advanced to sl_U
 
+func uncleWindowStart*(slot: SlotNumber, cfg: LedgerConfig): SlotNumber =
+  if slot > cfg.uncleWindowSlots: slot - cfg.uncleWindowSlots else: SlotNumber(0)
+
 proc validateUncles*(
     blk: AdmittedBlock,
     consensus: ConsensusState,
@@ -47,9 +50,7 @@ proc validateUncles*(
   # first node older than the window. A parent not seen by then is out of
   # the window. The start saturates at slot 0 for a block younger than the
   # window.
-  let
-    window = ledger.config.uncleWindowSlots
-    windowStart = if slot > window: slot - window else: SlotNumber(0)
+  let windowStart = uncleWindowStart(slot, ledger.config)
   var
     parentSlots: array[MaxUncles, Opt[SlotNumber]]
     current = blk.header.parentBlock

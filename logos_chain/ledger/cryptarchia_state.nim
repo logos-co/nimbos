@@ -124,10 +124,7 @@ func tryApplyLeaderClaim*(
 ): Result[CryptarchiaState, LedgerError] =
   let
     (leader, reward) = ?s.leader.tryRecordClaim(op)
-    u = Utxo(
-      opId: opId(op), outputIndex: 0,
-      note: Note(value: reward, zkPublicKey: op.publicKey),
-    )
+    u = leaderClaimUtxo(op, reward)
     newStore = s.utxos.insert(u.id, u).store
   ok(CryptarchiaState(utxos: newStore, leader: leader))
 

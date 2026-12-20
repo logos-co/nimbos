@@ -73,7 +73,7 @@ proc applyBlock(
     cfg: LedgerConfig = testLedgerConfig): LedgerState =
   ## Setup only: one block through the header and the transaction steps.
   s.tryApplyHeader(slot, mkProof(), [], cfg).expect("header")
-    .tryApplyTxns(txs, slot, id, cfg, acceptAllPoq).expect("block")
+    .tryApplyTxns(txs, slot, id, cfg, acceptAllPoq, verifyZkSig).expect("block")
 
 proc claimTx(claim: ClaimPowRewardPayload): ValidSignedMantleTx =
   ## A claim-only transaction under the fixture hash and proof.

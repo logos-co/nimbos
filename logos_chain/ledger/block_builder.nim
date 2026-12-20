@@ -31,17 +31,89 @@ type
   BlockTxBuilder* = object
     state*: LedgerState
     cfg*: LedgerConfig
-    epoch*: EpochNumber
     slot*: SlotNumber
-    blockExecutionGas*: Gas
-    totalFeeCollected*: GasCost
-    totalFeeTip*: GasCost
+    totals*: BlockTxTotals
+
+const unpayable = TxPreview(kind: TxPreviewKind.Unpayable)
 
 func initBlockTxBuilder*(
     state: sink LedgerState, cfg: LedgerConfig, slot: SlotNumber
 ): BlockTxBuilder =
-  let epoch = state.epochs.activeEpoch.epoch
-  BlockTxBuilder(state: state, cfg: cfg, epoch: epoch, slot: slot)
+  BlockTxBuilder(state: state, cfg: cfg, slot: slot)
+
+func put(utxos: var UtxoMap, u: Utxo) =
+  utxos = utxos.insert(u.id, (utxo: u, leafIndex: 0))
+
+func previewChannelWithdraw(
+    utxos: UtxoMap,
+    channelNotes: var ChannelNotes,
+    cw: ChannelWithdrawPayload,
+): Result[void, TxPreview] =
+  for inputId in cw.inputs.noteIds:
+    channelNotes = channelNotes.unregisterChannelNote(inputId, cw.channel).valueOr:
+      if inputId notin utxos:
+        return err(TxPreview(kind: TxPreviewKind.MissingNote, missingNote: inputId))
+      return err(unpayable)
+  ok()
+
+func previewChannelTransfer(
+    utxos: var UtxoMap,
+    channelNotes: var ChannelNotes,
+    ct: ChannelTransferPayload,
+    insertOutputs: bool,
+): Result[void, TxPreview] =
+  var outflow, inflow: UInt128
+  for outNote in ct.outputs.notes:
+    outflow += outNote.value.u128
+  for inputId in ct.inputs.noteIds:
+    let entry = utxos.get(inputId).valueOr:
+      return err(TxPreview(kind: TxPreviewKind.MissingNote, missingNote: inputId))
+    channelNotes = channelNotes.unregisterChannelNote(inputId, ct.channel).valueOr:
+      return err(unpayable)
+    if insertOutputs:
+      utxos = utxos.remove(inputId)
+    inflow += entry.utxo.note.value.u128
+  if inflow != outflow or outflow > high(TokenValue).u128:
+    return err(unpayable)
+  if insertOutputs:
+    let ctOpId = opId(ct).valueOr:
+      return err(unpayable)
+    for i, outNote in ct.outputs.notes:
+      let
+        u = Utxo(opId: ctOpId, outputIndex: uint64(i), note: outNote)
+        uid = u.id
+      utxos = utxos.insert(uid, (utxo: u, leafIndex: 0))
+      channelNotes = channelNotes.registerChannelNote(uid, ct.channel).valueOr:
+        return err(unpayable)
+  ok()
+
+func previewTransfer(
+    utxos: var UtxoMap,
+    serviceNotes: ServiceNotes,
+    channelNotes: ChannelNotes,
+    tr: TransferPayload,
+    insertOutputs: bool,
+): Result[Balance, TxPreview] =
+  var delta = Balance.zero
+  for inputId in tr.inputs.noteIds:
+    if inputId in serviceNotes:
+      return err(unpayable)
+    if channelNotes.isChannelNote(inputId):
+      return err(TxPreview(kind: TxPreviewKind.MissingNote, missingNote: inputId))
+    let entry = utxos.get(inputId).valueOr:
+      return err(TxPreview(kind: TxPreviewKind.MissingNote, missingNote: inputId))
+    utxos = utxos.remove(inputId)
+    delta = delta.checkedAdd(entry.utxo.note.value.to(Balance)).valueOr:
+      return err(unpayable)
+  for outNote in tr.outputs.notes:
+    delta = delta.checkedSub(outNote.value.to(Balance)).valueOr:
+      return err(unpayable)
+  if insertOutputs:
+    let trOpId = opId(tr).valueOr:
+      return err(unpayable)
+    for i, outNote in tr.outputs.notes:
+      utxos.put(Utxo(opId: trOpId, outputIndex: uint64(i), note: outNote))
+  ok(delta)
 
 func previewTip*(
     b: BlockTxBuilder, tx: ValidSignedMantleTx, totalCost: GasCost
@@ -50,45 +122,52 @@ func previewTip*(
   ## channel proofs, returning `Ready(tip)`, `MissingNote(noteId)`, or `Unpayable`.
   var
     balance = Balance.zero
-    cs = b.state.cryptarchiaLedger
+    utxos = b.state.cryptarchiaLedger.latestUtxos.utxos
+    leader = b.state.cryptarchiaLedger.leader
+    pow = b.state.pow
     channelNotes = b.state.mantleLedger.channelNotes
-  for op in tx.tx.ops:
+  for i, op in tx.tx.ops:
+    let hasMoreOps = i < tx.tx.ops.high
     case op.payload.kind
     of ChannelWithdraw:
-      channelNotes =
-        applyChannelWithdraw(channelNotes, op.payload.channelWithdraw).valueOr(
-          channelNotes)
+      previewChannelWithdraw(utxos, channelNotes, op.payload.channelWithdraw).isOkOr:
+        return error
+    of ChannelTransfer:
+      previewChannelTransfer(
+        utxos, channelNotes, op.payload.channelTransfer, hasMoreOps,
+      ).isOkOr:
+        return error
     of LeaderClaim:
-      cs = cs.tryApplyLeaderClaim(op.payload.leaderClaim).valueOr:
-        return TxPreview(kind: TxPreviewKind.Unpayable)
+      template lc: untyped = op.payload.leaderClaim
+      let (nextLeader, reward) = leader.tryRecordClaim(lc).valueOr:
+        return unpayable
+      leader = nextLeader
+      if hasMoreOps:
+        utxos.put(leaderClaimUtxo(lc, reward))
     of ClaimPowReward:
       template claim: untyped = op.payload.claimPowReward
-      let u = Utxo(
-        opId: opId(claim), outputIndex: 0,
-        note: Note(value: b.state.pow.epochReward, zkPublicKey: claim.publicKey))
-      if u.id in cs.latestUtxos:
-        return TxPreview(kind: TxPreviewKind.Unpayable)
-      cs = cs.insertMintedUtxos([u])
+      pow = pow.applyClaimState(
+        claim, b.slot, b.state.epochs.activeEpoch.nonce,
+        b.state.epochs.previousNonce, b.cfg.pow,
+      ).valueOr:
+        return unpayable
+      if hasMoreOps:
+        utxos.put(powClaimUtxo(claim, pow.epochReward))
     of Transfer:
-      template tr: untyped = op.payload.transfer
-      for inputId in tr.inputs.noteIds:
-        if inputId in b.state.sdp.state.serviceNotes:
-          return TxPreview(kind: TxPreviewKind.Unpayable)
-        if channelNotes.isChannelNote(inputId) or inputId notin cs.latestUtxos:
-          return TxPreview(kind: TxPreviewKind.MissingNote, missingNote: inputId)
-      let r = cs.applyTransferState(
-        b.state.sdp.state.serviceNotes, channelNotes, tr).valueOr:
-          return TxPreview(kind: TxPreviewKind.Unpayable)
-      cs = r.state
-      balance = balance.checkedAdd(r.balance).valueOr:
-        return TxPreview(kind: TxPreviewKind.Unpayable)
+      let delta = previewTransfer(
+        utxos, b.state.sdp.state.serviceNotes, channelNotes,
+        op.payload.transfer, hasMoreOps,
+      ).valueOr:
+        return error
+      balance = balance.checkedAdd(delta).valueOr:
+        return unpayable
     else:
       discard
   let
     diff = balance.checkedSub(totalCost.to(Balance)).valueOr:
-      return TxPreview(kind: TxPreviewKind.Unpayable)
+      return unpayable
     tip = checked_uint64(diff).valueOr:
-      return TxPreview(kind: TxPreviewKind.Unpayable)
+      return unpayable
   TxPreview(kind: TxPreviewKind.Ready, tip: tip)
 
 func unlockedNoteIds(
@@ -105,24 +184,23 @@ func unlockedNoteIds(
         continue
       for i, outNote in tr.outputs.notes:
         ids.add(Utxo(opId: trOpId, outputIndex: uint64(i), note: outNote).id)
+    of ChannelTransfer:
+      template ct: untyped = op.payload.channelTransfer
+      let ctOpId = opId(ct).valueOr:
+        continue
+      for i, outNote in ct.outputs.notes:
+        ids.add(Utxo(opId: ctOpId, outputIndex: uint64(i), note: outNote).id)
     of LeaderClaim:
       template lc: untyped = op.payload.leaderClaim
       let (nextLeader, reward) = leader.tryRecordClaim(lc).valueOr:
         continue
       leader = nextLeader
-      ids.add(Utxo(
-        opId: opId(lc),
-        outputIndex: 0,
-        note: Note(value: reward, zkPublicKey: lc.publicKey),
-      ).id)
+      ids.add(leaderClaimUtxo(lc, reward).id)
     of ChannelWithdraw:
       for releasedId in op.payload.channelWithdraw.inputs.noteIds:
         ids.add(releasedId)
     of ClaimPowReward:
-      template claim: untyped = op.payload.claimPowReward
-      ids.add(Utxo(
-        opId: opId(claim), outputIndex: 0,
-        note: Note(value: powEpochReward, zkPublicKey: claim.publicKey)).id)
+      ids.add(powClaimUtxo(op.payload.claimPowReward, powEpochReward).id)
     else:
       discard
   ids
@@ -143,17 +221,14 @@ proc tryInclude*(
     powReward = b.state.pow.epochReward
   var
     candidate = b.state
-    nextExecGas = b.blockExecutionGas
-    nextFeeCollected = b.totalFeeCollected
-    nextFeeTip = b.totalFeeTip
+    nextTotals = b.totals
   ?applyTxStep(
-    candidate, tx, b.epoch, b.slot, b.cfg, totalCost, execGas, storageGas,
-    verifyPoq, nextExecGas, nextFeeCollected, nextFeeTip, verifyZk)
-  discard ?creditBlockRewards(candidate, nextFeeCollected, nextFeeTip, b.cfg)
+    candidate, tx, b.slot, b.cfg, totalCost, execGas, storageGas,
+    nextTotals, verifyPoq, verifyZk)
+  ?checkBlockRewards(
+    candidate, nextTotals.feeCollected, nextTotals.feeTip, b.cfg)
   b.state = move(candidate)
-  b.blockExecutionGas = nextExecGas
-  b.totalFeeCollected = nextFeeCollected
-  b.totalFeeTip = nextFeeTip
+  b.totals = nextTotals
   ok(unlockedNoteIds(tx, preState, powReward))
 
 {.pop.}

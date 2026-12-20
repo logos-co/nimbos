@@ -292,14 +292,15 @@ suite "gas: fee enforcement via committed transfer fixture":
     accept.feeMarket.storageGasPrice = 0
     check accept.tryApplyTxns(
       [mkFixtureTransferTx(input)], slot = 0'u64, blockId = default(Hash32),
-      cfg = testLedgerConfig, verifyPoq = acceptAllPoq).isOk
+      cfg = testLedgerConfig, verifyPoq = acceptAllPoq,
+      verifyZk = verifyZkSig).isOk
 
     var reject = mkState([input])
     reject.feeMarket.executionBaseFee = 0
     reject.feeMarket.storageGasPrice = 1 # storage cost > zero surplus
     let r = reject.tryApplyTxns(
       [mkFixtureTransferTx(input)], slot = 0'u64, blockId = default(Hash32),
-      cfg = testLedgerConfig, verifyPoq = acceptAllPoq)
+      cfg = testLedgerConfig, verifyPoq = acceptAllPoq, verifyZk = verifyZkSig)
     check r.error == InsufficientBalance
 
   test "prices come from ledger state, not the transaction":
@@ -311,14 +312,15 @@ suite "gas: fee enforcement via committed transfer fixture":
     sOk.feeMarket.storageGasPrice = 0
     check sOk.tryApplyTxns(
       [mkFixtureTransferTx(input)], slot = 0'u64, blockId = default(Hash32),
-      cfg = testLedgerConfig, verifyPoq = acceptAllPoq).isOk
+      cfg = testLedgerConfig, verifyPoq = acceptAllPoq,
+      verifyZk = verifyZkSig).isOk
 
     var sBad = mkState([input])
     sBad.feeMarket.executionBaseFee = 10
     sBad.feeMarket.storageGasPrice = 0
     let r = sBad.tryApplyTxns(
       [mkFixtureTransferTx(input)], slot = 0'u64, blockId = default(Hash32),
-      cfg = testLedgerConfig, verifyPoq = acceptAllPoq)
+      cfg = testLedgerConfig, verifyPoq = acceptAllPoq, verifyZk = verifyZkSig)
     check r.error == InsufficientBalance
 
 suite "gas: fee comparison width":
@@ -345,7 +347,8 @@ suite "gas: storage accumulation and epoch rotation":
       encodedLen = Gas(tx.byteLen)
     s = s.tryApplyTxns(
       [tx], slot = 1'u64, blockId = default(Hash32),
-      cfg = testLedgerConfig, verifyPoq = acceptAllPoq).expect("applied")
+      cfg = testLedgerConfig, verifyPoq = acceptAllPoq,
+      verifyZk = verifyZkSig).expect("applied")
     check s.feeMarket.storageGasConsumedInEpoch == encodedLen
 
     s = s.tryApplyHeader(100, sentinelProof(), [], testLedgerConfig).expect("rotation")

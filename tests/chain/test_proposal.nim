@@ -41,7 +41,7 @@ suite "chain/proposal":
 
     let refs = m.selectProposalReferences(
       state, testLedgerConfig, SlotNumber(10),
-      verifyPoq = acceptAllPoq, verifyZk = acceptAllZkSig)
+      verifyPoq = acceptAllPoq, verifyZk = acceptAllZkSig).get
     check:
       refs.len == 1
       # After selection, metrics are cached
@@ -70,7 +70,7 @@ suite "chain/proposal":
         state, testLedgerConfig, SlotNumber(10),
         maxBytes = tx1Bytes + tx2Bytes - 1,
         verifyPoq = acceptAllPoq, verifyZk = acceptAllZkSig,
-      )
+      ).get
     check:
       refs.len == 1
       refs[0] == tx1.hash
@@ -80,7 +80,7 @@ suite "chain/proposal":
       state, testLedgerConfig, SlotNumber(10),
       maxBytes = tx1Bytes + tx2Bytes,
       verifyPoq = acceptAllPoq, verifyZk = acceptAllZkSig,
-    )
+    ).get
     check:
       refsAll.len == 2
       refsAll[0] == tx1.hash
@@ -112,7 +112,7 @@ suite "chain/proposal":
       state, testLedgerConfig, SlotNumber(10),
       maxBytes = initialTxBytes + tinyTxBytes,
       verifyPoq = acceptAllPoq, verifyZk = acceptAllZkSig,
-    )
+    ).get
     # Search terminated after MaxConsecutiveCandidateMisses (10 misses), tinyTx was not evaluated
     check:
       refs.len == 1
@@ -144,7 +144,7 @@ suite "chain/proposal":
       state, testLedgerConfig, SlotNumber(10),
       maxBytes = initialTxBytes + tinyTxBytes,
       verifyPoq = acceptAllPoq, verifyZk = acceptAllZkSig,
-    )
+    ).get
     # Search did not cut off (9 misses < 10), so tinyTx was evaluated and included
     check:
       refs.len == 2
@@ -171,7 +171,7 @@ suite "chain/proposal":
     let refs = m.selectProposalReferences(
       state, testLedgerConfig, SlotNumber(10),
       verifyPoq = acceptAllPoq, verifyZk = acceptAllZkSig,
-    )
+    ).get
     check:
       # Not selected because prerequisite condition is not yet satisfied
       refs.len == 0
@@ -257,7 +257,7 @@ suite "chain/proposal":
     let refs = m.selectProposalReferences(
       state, testLedgerConfig, SlotNumber(10),
       verifyPoq = acceptAllPoq, verifyZk = verifyZkSig,
-    )
+    ).get
     check:
       # Transaction rejected from proposal
       refs.len == 0
@@ -271,14 +271,39 @@ suite "chain/proposal":
       validGenesisTx = testValidGenesisTx()
       genesis = createGenesisBlock(validGenesisTx)
       gid = blockId(genesis.header)
-    var chain = initTestChain(genesis, securityParam = 10)
+      cid = mkChannelId(77)
+      uDep = mkUtxo(value = 100, pkSeed = 1, opIdSeed = 31)
+      uStake = mkUtxo(value = 200, pkSeed = 2, opIdSeed = 32)
+      decl = DeclarationMessage(
+        serviceType: ServiceType.bn,
+        locators: @[],
+        providerId: mkProvider(7),
+        serviceNoteId: uStake.id,
+        zkId: mkZkPubKey(7),
+      )
+    var chain = initTestChain(
+      genesis, securityParam = 10, zkSigVerifier = acceptAllZkSig)
+    chain.switchToOnline()
     var state = chain.ledger.state(gid).get
     state.feeMarket.executionBaseFee = 0
     state.feeMarket.storageGasPrice = 0
+    state.cryptarchiaLedger = state.cryptarchiaLedger.insertMintedUtxos([uDep, uStake])
+    state.mantleLedger = seedMantle(
+      cid, [testTxKeyPair.pubkey], transferThreshold = 1)
     chain.ledger.commitUpdate(gid, state)
 
-    let tx = mkValidTxWithOps(1, 1)
-    check chain.mempool.add(tx, SlotNumber(1)) == true
+    let
+      tx = mkValidTxWithOps(1, 1)
+      zkOpsTx = mkValidTx(unhashedTx([
+        createChannelDepositOp(ChannelDepositPayload(
+          channel: cid, inputs: Inputs(noteIds: @[uDep.id]), metadata: @[])),
+        createSdpDeclareOp(decl),
+        createSdpWithdrawOp(WithdrawMessage(
+          declarationId: declarationId(decl), nonce: nonce(0, 1))),
+      ]))
+    check:
+      chain.mempool.add(tx, SlotNumber(1)) == true
+      chain.mempool.add(zkOpsTx, SlotNumber(1)) == true
 
     var pol = default(ProofOfLeadership)
     pol.leaderKey = testTxKeyPair.pubkey
@@ -291,21 +316,22 @@ suite "chain/proposal":
       parentBlock = gid,
       proofOfLeadership = pol,
       leaderSecKey = testTxKeyPair.seckey,
-      verifyPoq = acceptAllPoq,
     ).get
     check:
       proposal.header.slot == SlotNumber(10)
       proposal.header.parentBlock == gid
       proposal.header.proofOfLeadership.leaderKey == testTxKeyPair.pubkey
+      proposal.references.len == 2
       proposal.references[0] == txReference(tx.hash)
+      proposal.references[1] == txReference(zkOpsTx.hash)
       proposal.uncleHeaders.len == 0
       verify_signature(proposal.header, proposal.signature)
 
-    # The proposal admits against the mempool it was built from.
+    # The proposal admits and applies cleanly using Ledger.zkSigVerifier.
     let admittedBlk = admitProposal(proposal, chain.mempool).expect("proposal admits")
     check:
-      admittedBlk.validTxs.len == 1
-      admittedBlk.validTxs[0].hash == tx.hash
+      admittedBlk.validTxs.len == 2
+      chain.tryApplyProposalBlock(admittedBlk).isOk
 
   test "constructProposal filters occupied and expired uncles, keeps sibling-branch refs, and applies cleanly":
     let
@@ -345,8 +371,7 @@ suite "chain/proposal":
     var pol = default(ProofOfLeadership)
     pol.leaderKey = testTxKeyPair.pubkey
 
-    # Omit verifyPoq to exercise default parameter; both uValid (slot 6) and
-    # siblingCarrier (slot 8) are valid uncles off b2 on b3's chain.
+    # Both uValid (slot 6) and siblingCarrier (slot 8) are valid uncles off b2 on b3's chain.
     let proposal = chain.mempool.constructProposal(
       consensus = chain.consensus,
       blockStore = chain.blockStore,
@@ -388,13 +413,22 @@ suite "chain/proposal":
         proofOfLeadership = pol,
         leaderSecKey = testTxKeyPair.seckey,
       ).error == ProposalError.SlotNotAfterParent
+      chain.mempool.constructProposal(
+        consensus = chain.consensus,
+        blockStore = chain.blockStore,
+        ledger = chain.ledger,
+        currentSlot = high(SlotNumber),
+        parentBlock = blockId(proposal.header),
+        proofOfLeadership = pol,
+        leaderSecKey = testTxKeyPair.seckey,
+      ).error == ProposalError.EpochAdvanceFailed
       chain.mempool.selectProposalReferences(
         chain.ledger.state(blockId(proposal.header)).get,
         testLedgerConfig,
         proposal.header.slot,
         verifyPoq = acceptAllPoq,
         verifyZk = acceptAllZkSig,
-      ).len == 0
+      ).error == ProposalError.EpochAdvanceFailed
 
   test "selectProposalReferences sorts by descending priority tip and promotes unconfirmed children":
     var cid: ChannelId
@@ -474,7 +508,7 @@ suite "chain/proposal":
     # 9. txSpendReward (tip 300)
     let refs = m.selectProposalReferences(
       state, testLedgerConfig, SlotNumber(10),
-      verifyPoq = acceptAllPoq, verifyZk = acceptAllZkSig)
+      verifyPoq = acceptAllPoq, verifyZk = acceptAllZkSig).get
     check refs == @[
       txHigh.hash, txMid.hash, txParent.hash, txChild.hash,
       txLow.hash, txWithdraw.hash, txSpendChan.hash,
@@ -516,7 +550,7 @@ suite "chain/proposal":
 
     let refs = m.selectProposalReferences(
       state, testLedgerConfig, SlotNumber(10),
-      verifyPoq = acceptAllPoq, verifyZk = acceptAllZkSig)
+      verifyPoq = acceptAllPoq, verifyZk = acceptAllZkSig).get
     check:
       refs == @[txHalf1.hash]
       state.tryApplyTxns(

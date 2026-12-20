@@ -21,9 +21,11 @@ import
   ../utils/hash_trie_map,
   intops,
   results,
-  ../core/mantle/[primitives, operations],
+  ../core/mantle/[primitives, operations, utxo],
   ../utils/dynamic_merkle_tree,
   ./types
+
+from ../core/mantle/tx_hashing import opId
 
 export primitives, results, types
 
@@ -116,6 +118,13 @@ func recordClaim(
   s.spentNullifiers = s.spentNullifiers.insert(nf, ())
   s.leadersRewards -= reward
   (state: s, reward: reward)
+
+func leaderClaimUtxo*(op: LeaderClaimPayload, reward: Value): Utxo =
+  Utxo(
+    opId: opId(op),
+    outputIndex: 0,
+    note: Note(value: reward, zkPublicKey: op.publicKey),
+  )
 
 func tryRecordClaim*(
     s: sink LeaderState,

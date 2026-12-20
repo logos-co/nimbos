@@ -30,6 +30,7 @@ proc initTestChain*(
     genesisTime: uint64 = uint64(max(getTime().toUnix() - 500, 0'i64)),
     verifier: LeaderProofVerifier = mockVerifyLeaderProof,
     uncleWindowSlots: uint64 = testLedgerConfig.uncleWindowSlots,
+    zkSigVerifier: ZkSigVerifier = verifyZkSig,
 ): Chain =
   ## Chain over the genesis block's ledger state (epochs seeded under
   ## `testLedgerConfig`).
@@ -50,7 +51,8 @@ proc initTestChain*(
           raiseAssert "initTestChain: genesis state: " & $error
   Chain.init(
     genesis,
-    Ledger[BlockId].init(gid, state, config, verifier),
+    Ledger[BlockId].init(
+      gid, state, config, verifier, zkSigVerifier = zkSigVerifier),
     SlotConfig(genesisTime: genesisTime, slotDurationSeconds: 1),
     densitySlotWindow = densitySlotWindow,
     securityParam = securityParam)

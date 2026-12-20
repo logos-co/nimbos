@@ -13,14 +13,14 @@ import
   ../../../logos_chain/ledger/sdp/[registry, ops],
   ../../../logos_chain/core/crypto/types,
   ../../../logos_chain/core/mantle/[operations, proofs, utxo],
-  ../../../logos_chain/ledger/[channel_notes, utxo_store],
+  ../../../logos_chain/ledger/[channel_notes, utxo_store, zksig_verify],
   ../../../logos_chain/zk/poseidon2/hasher,
   ../../../logos_chain/deployment/deployment_settings as deploy,
   ./test_utxo_helpers
 
 from ../../core/mantle/test_helpers import mkLocator
 
-export ops, utxo, utxo_store, operations, channel_notes, mkLocator
+export ops, utxo, utxo_store, operations, channel_notes, mkLocator, verifyZkSig
 
 # Devnet-shaped reward parameters; two providers is the smallest network
 # that can freeze a target epoch.
@@ -182,6 +182,7 @@ proc execDeclare*(
     store,
     channelNotes,
     epoch,
+    verifyZkSig,
   )
 
 proc execWithdraw*(
@@ -196,6 +197,7 @@ proc execWithdraw*(
     mkTxHash(),
     seeded.store,
     epoch,
+    verifyZkSig,
   )
 
 proc execActive*(
@@ -210,6 +212,7 @@ proc execActive*(
     mkTxHash(),
     epoch,
     acceptAllPoq,
+    verifyZkSig,
   )
 
 proc seedDeclaration*(

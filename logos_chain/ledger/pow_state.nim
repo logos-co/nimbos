@@ -14,10 +14,12 @@
 
 import
   stint,
-  ../core/mantle/[gas, operations, primitives, proofs],
+  ../core/mantle/[gas, operations, primitives, proofs, utxo],
   ../utils/hash_trie_map,
   ../zk/poseidon2/hasher,
   ./[types, zksig_verify]
+
+from ../core/mantle/tx_hashing import opId
 
 type PowState* = object
   ## Proof-of-work reward state carried in each block's ledger state.
@@ -96,12 +98,18 @@ func satisfies*(ticket: FieldElement, target: UInt256): bool =
   ## True when the integer value of `ticket` is below `target`.
   UInt256.fromBytesLE(encodeFieldElement(ticket)) < target
 
-proc tryApplyClaim*(
-    s: sink PowState, claim: ClaimPowRewardPayload, proof: ZkSigProof,
-    txHash: Hash32, slot: SlotNumber,
+func powClaimUtxo*(claim: ClaimPowRewardPayload, reward: TokenValue): Utxo =
+  Utxo(
+    opId: opId(claim),
+    outputIndex: 0,
+    note: Note(value: reward, zkPublicKey: claim.publicKey),
+  )
+
+func applyClaimState*(
+    s: sink PowState, claim: ClaimPowRewardPayload, slot: SlotNumber,
     currentNonce, previousNonce: FieldElement,
     cfg: PowRewardConfig): Result[PowState, LedgerError] =
-  ## Validates one claim and records its ticket and its payout.
+  ## Pure state checks and state update for one claim; caller verifies ZkSig.
   # The steps are those of the CLAIM_POW_REWARD validation, in order.
   # Step 1 reads the pool as the earlier claims of the block left it.
   if s.epochReward == 0 or s.rewardPool < s.epochReward:
@@ -118,12 +126,22 @@ proc tryApplyClaim*(
     return err(PowTicketAboveTarget)
   if ticket in s.nullifiers:
     return err(PowTicketClaimed)
-  ?verifyZkSig(proof, txHash, [claim.publicKey])
   s.nullifiers = s.nullifiers.insert(ticket, anchorSlot)
   # Step 1 guarantees that this subtraction does not wrap.
   s.rewardPool -= s.epochReward
   s.claimsInBlock += 1
   ok(s)
+
+proc tryApplyClaim*(
+    s: sink PowState, claim: ClaimPowRewardPayload, proof: ZkSigProof,
+    txHash: Hash32, slot: SlotNumber,
+    currentNonce, previousNonce: FieldElement,
+    cfg: PowRewardConfig,
+    verifyZk: ZkSigVerifier): Result[PowState, LedgerError] =
+  ## Validates one claim and records its ticket and its payout.
+  let next = ?s.applyClaimState(claim, slot, currentNonce, previousNonce, cfg)
+  ?verifyZk(proof, txHash, [claim.publicKey])
+  ok(next)
 
 func closeBlock*(
     s: sink PowState, blockId: Hash32, slot: SlotNumber,

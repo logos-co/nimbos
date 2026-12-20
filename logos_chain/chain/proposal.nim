@@ -30,6 +30,7 @@ type
     UnknownParent      ## `parentBlock` is missing from `consensus`
     SlotNotAfterParent ## `currentSlot <= parentSlot`
     MissingLedgerState ## `ledger.state(parentBlock)` is missing or pruned
+    EpochAdvanceFailed ## `advanceEpochAndMarket` failed for `currentSlot`
 
   Candidate = object
     hash: Hash32
@@ -37,7 +38,6 @@ type
     queueOrder: int
     txBytes: int
     execGas: Gas
-    storageGas: Gas
     totalCost: GasCost
     tip: GasCost
 
@@ -102,7 +102,7 @@ proc collectCandidates(
             continue
           item.execGas = Opt.some(eg)
           eg
-        (totalCost, _, storageGas) =
+        (totalCost, _, _) =
           builder.state.mandatory_fees(execGas, txBytes).valueOr:
             continue
 
@@ -112,7 +112,6 @@ proc collectCandidates(
         queueOrder: queueOrder,
         txBytes: txBytes,
         execGas: execGas,
-        storageGas: storageGas,
         totalCost: totalCost,
       )
       inc queueOrder
@@ -124,16 +123,16 @@ proc selectProposalReferences*(
     tipLedgerState: LedgerState,
     cfg: LedgerConfig,
     currentSlot: SlotNumber,
-    verifyPoq: ProofOfQuotaVerifier = verifyProofOfQuota,
+    verifyPoq: ProofOfQuotaVerifier,
     maxTxs: int = MaxBlockTxs,
     maxBytes: int = MaxBlockSize,
     verifyZk: ZkSigVerifier,
-): seq[Hash32] =
+): Result[seq[Hash32], ProposalError] =
   ## Selects the hashes to reference, in block order, sorted by descending
   ## priority fee within the count, execution-gas, byte, and fee-sum bounds.
   ## Spec: [Execution Market v1.2.0 — Block Construction](https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/execution-market.md#block-builder-mechanism-block-construction)
   let workingLedger = tipLedgerState.advanceEpochAndMarket(currentSlot, cfg).valueOr:
-    return @[]
+    return err(ProposalError.EpochAdvanceFailed)
 
   var
     refs = newSeqOfCap[Hash32](maxTxs)
@@ -146,7 +145,7 @@ proc selectProposalReferences*(
   while ready.len > 0 and refs.len < maxTxs:
     let cand = ready.pop()
 
-    let nextExecutionGas = builder.blockExecutionGas.checkedAdd(cand.execGas).valueOr:
+    let nextExecutionGas = builder.totals.executionGas.checkedAdd(cand.execGas).valueOr:
       continue
     if cumulativeBytes + cand.txBytes > maxBytes or
         nextExecutionGas > MAX_EXECUTION_GAS_PER_BLOCK:
@@ -156,10 +155,15 @@ proc selectProposalReferences*(
       continue
 
     let unlocked = builder.tryInclude(
-      cand.tx, cand.execGas, cand.storageGas, cand.totalCost, verifyPoq, verifyZk
+      cand.tx, cand.execGas, storage_gas(cand.txBytes), cand.totalCost,
+      verifyPoq, verifyZk,
     ).valueOr:
       if error == LedgerError.PermanentInvalidTxProof:
         toEvict.add(cand.hash)
+      # Only missing UTXO inputs are deferred. Retrying other state failures
+      # (e.g. a higher-tip child inscription) after each inclusion would
+      # re-run ZkSig/PoQ checks O(included * failed) times; they stay in the
+      # mempool for the next block.
       continue
 
     refs.add(cand.hash)
@@ -172,7 +176,7 @@ proc selectProposalReferences*(
       txHash = h
     m.remove(h, moveToGrace = false)
 
-  refs
+  ok(refs)
 
 proc constructProposal*(
     m: Mempool,
@@ -183,8 +187,6 @@ proc constructProposal*(
     parentBlock: BlockId,
     proofOfLeadership: ProofOfLeadership,
     leaderSecKey: EdPrivateKey,
-    verifyPoq: ProofOfQuotaVerifier = verifyProofOfQuota,
-    verifyZk: ZkSigVerifier = verifyZkSig,
 ): Result[Proposal, ProposalError] =
   ## Full constructor from mempool: selects valid uncle headers and fee-paying
   ## transaction references, constructs the header, signs it with the leader's
@@ -196,9 +198,10 @@ proc constructProposal*(
   let
     tipLedgerState = ledger.state(parentBlock).valueOr:
       return err(ProposalError.MissingLedgerState)
+    hashes = ?m.selectProposalReferences(
+      tipLedgerState, ledger.config, currentSlot, ledger.poqVerifier,
+      verifyZk = ledger.zkSigVerifier)
     uncles = selectUncles(consensus, blockStore, ledger, parentBlock, currentSlot)
-    hashes = m.selectProposalReferences(
-      tipLedgerState, ledger.config, currentSlot, verifyPoq, verifyZk = verifyZk)
     h = initHeader(
       bedrockVersion = ExpectedBedrockVersion,
       parentBlock = parentBlock,
