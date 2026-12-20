@@ -9,7 +9,6 @@
 
 import
   std/strutils,
-  chronos,
   results,
   stint,
   stew/[assign2, base10, byteutils],
@@ -21,7 +20,7 @@ import
 
 from ../core/mantle/tx_validation import validateGenesisTxStateless
 
-export genesis, chronos
+export genesis
 
 func yamlGetPathNode*(root: YamlNode, keys: openArray[string]): Opt[YamlNode] =
   var cur = root
@@ -87,10 +86,11 @@ func parseDecimal*(node: YamlNode, T: type SomeUnsignedInt): Opt[T] =
 func parseDecimal*(node: YamlNode, T: type UInt128): Opt[UInt128] =
   ## `node` as a `UInt128` when it is a plain decimal integer that fits.
   const maxText = $high(UInt128)
+  if not node.isDecimal:
+    return Opt.none(UInt128)
   let s = node.content
   # The stint parser wraps on overflow, so compare the text first.
-  if not node.isDecimal or s.len > maxText.len or
-      (s.len == maxText.len and s > maxText):
+  if s.len > maxText.len or (s.len == maxText.len and s > maxText):
     return Opt.none(UInt128)
   try:
     Opt.some(parse(s, UInt128))

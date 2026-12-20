@@ -114,4 +114,12 @@ eras:
     check parseText(text).error.contains(
       "below 2^128 at blend.core.core_handshake_deadline_in_rounds")
 
+  # Fails when the parser reads the content of a node that is not a scalar.
+  test "parseEraSchedule rejects a list for a UInt128 field":
+    let text = fixtureText.replace(
+      "core_handshake_deadline_in_rounds: 10",
+      "core_handshake_deadline_in_rounds: [10]")
+    check parseText(text).error.contains(
+      "below 2^128 at blend.core.core_handshake_deadline_in_rounds")
+
 {.pop.}
