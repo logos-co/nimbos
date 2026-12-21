@@ -9,7 +9,7 @@
 {.used.}
 
 import
-  std/[options, os, sequtils, strutils],
+  std/[options, sequtils, strutils],
   chronos/unittest2/asynctests,
   libp2p/[switch, multiaddress, peerid, peerstore],
   libp2p/protocols/connectivity/autonatv2/[types, client],
@@ -244,17 +244,16 @@ suite "P2P stack — NAT and AutoNAT v2":
 proc initTestLBNode(
     network: LBP2PNode,
     genesis: ValidBlock,
-    dataDir: string,
 ): LBNode =
   let bp = BlockProcessor.new(initTestChain(genesis))
   bp.start()
   LBNode(
     network: network,
-    config: LBNodeConf(dataDirFlag: some(OutDir(dataDir))),
     eraNetwork: EraNetworkConfig(
       mempoolTopic: TestMempoolTopic, proposalTopic: TestProposalTopic),
     processor: bp,
-    lifecycle: ForkChoiceLifecycle.init(bp, dataDir, prolongedBootstrapDuration = chronos.ZeroDuration),
+    lifecycle: ForkChoiceLifecycle.init(
+      bp, nowWallclockSeconds(), prolongedBootstrapDuration = chronos.ZeroDuration),
     shutdownEvent: newAsyncEvent()
   )
 
@@ -266,250 +265,246 @@ proc stopTestNode(node: LBNode) {.async.} =
 
 suite "P2P stack — GossipSub topics (Logos Chain wire topics)":
   asyncTest "GossipSub: subscribes, broadcasts, and ingests transactions":
-    withTempDir(tmpDir, "test_p2p_gossip_tx"):
+    let
+      peers = await createBootstrapPeers()
+      genesis = createGenesisBlock(testValidGenesisTx())
+      listenerNode = initTestLBNode(peers.listener, genesis)
+      dialerNode = initTestLBNode(peers.dialer, genesis)
+    try:
+      await listenerNode.initializeNetworking()
+      await dialerNode.initializeNetworking()
+
+      check:
+        waitUntil(peers.dialer.switch.isConnected(peers.listenerPeerId))
+        listenerNode.network.isSubscribed(TestMempoolTopic)
+
+      let sampleTx = validSignedTxWithOps(1, 1)
+
+      # Wait until GossipSub exchanges topic subscriptions and broadcast reaches listener
+      check:
+        waitUntil((await peers.dialer.broadcast(TestMempoolTopic, sampleTx.hashed)).isOk)
+        waitUntil(listenerNode.processor.mempool.len > 0)
+
+      let txItem = listenerNode.processor.mempool.get(sampleTx.hash)
+      check txItem.get.tx.ops.len == 1
+
+      # Duplicate tx sent to processTx should return Ignore and not duplicate in mempool
+      let dupRes = listenerNode.processor.processTx(sampleTx.hashed, peers.dialer.switch.peerInfo.peerId)
+      check:
+        dupRes == ValidationResult.Ignore
+        listenerNode.processor.mempool.len == 1
+
+      # Malformed / Invalid: Corrupt cryptographic signature on new tx
+      let validHtx = hashedSignedTxWithOps(1, 999)
+      var corruptSigTx = validHtx.signedTx
+      corruptSigTx.opProofs[0].ed25519SigProof.data[0] = 0xFF
+      let corruptHtx = mkHashedSignedTx(corruptSigTx, validHtx.hash)
+      check:
+        listenerNode.processor.processTx(corruptHtx, peers.dialer.switch.peerInfo.peerId) == ValidationResult.Reject
+        listenerNode.processor.mempool.len == 1
+
+      # Large tx (> 64 KiB) verifies GossipBincodeConfig handles messages exceeding default 64 KiB bincode limit
+      var largeCid: ChannelId
+      largeCid[0] = 77
       let
-        peers = await createBootstrapPeers()
-        genesis = createGenesisBlock(testValidGenesisTx())
-        listenerNode = initTestLBNode(peers.listener, genesis, tmpDir / "listener")
-        dialerNode = initTestLBNode(peers.dialer, genesis, tmpDir / "dialer")
-      try:
-        await listenerNode.initializeNetworking()
-        await dialerNode.initializeNetworking()
-
-        check:
-          waitUntil(peers.dialer.switch.isConnected(peers.listenerPeerId))
-          listenerNode.network.isSubscribed(TestMempoolTopic)
-
-        let sampleTx = validSignedTxWithOps(1, 1)
-
-        # Wait until GossipSub exchanges topic subscriptions and broadcast reaches listener
-        check:
-          waitUntil((await peers.dialer.broadcast(TestMempoolTopic, sampleTx.hashed)).isOk)
-          waitUntil(listenerNode.processor.mempool.len > 0)
-
-        let txItem = listenerNode.processor.mempool.get(sampleTx.hash)
-        check txItem.get.tx.ops.len == 1
-
-        # Duplicate tx sent to processTx should return Ignore and not duplicate in mempool
-        let dupRes = listenerNode.processor.processTx(sampleTx.hashed, peers.dialer.switch.peerInfo.peerId)
-        check:
-          dupRes == ValidationResult.Ignore
-          listenerNode.processor.mempool.len == 1
-
-        # Malformed / Invalid: Corrupt cryptographic signature on new tx
-        let validHtx = hashedSignedTxWithOps(1, 999)
-        var corruptSigTx = validHtx.signedTx
-        corruptSigTx.opProofs[0].ed25519SigProof.data[0] = 0xFF
-        let corruptHtx = mkHashedSignedTx(corruptSigTx, validHtx.hash)
-        check:
-          listenerNode.processor.processTx(corruptHtx, peers.dialer.switch.peerInfo.peerId) == ValidationResult.Reject
-          listenerNode.processor.mempool.len == 1
-
-        # Large tx (> 64 KiB) verifies GossipBincodeConfig handles messages exceeding default 64 KiB bincode limit
-        var largeCid: ChannelId
-        largeCid[0] = 77
-        let
-          largePayload = ChannelInscribePayload(
-            channelId: largeCid,
-            inscription: newSeq[byte](70_000),
-            parent: default(Hash32),
-            signer: testTxKeyPair.pubkey,
-          )
-          largeOp = createChannelInscribeOp(largePayload)
-          largeMtx = MantleTx(ops: @[largeOp])
-          largeTxHash = mantleTxHash(largeMtx).get
-          largeSig = sign(testTxKeyPair.seckey, largeTxHash)
-          largeTx = SignedMantleTx(
-            tx: largeMtx,
-            opProofs: @[OpProof(kind: opfChannelInscribe, ed25519SigProof: largeSig)],
-          )
-          largeHtx = mkHashedSignedTx(largeTx, largeTxHash)
-        check:
-          largeTx.byteLen > 65536
-          waitUntil((await peers.dialer.broadcast(TestMempoolTopic, largeHtx)).isOk)
-          waitUntil(listenerNode.processor.mempool.len == 2)
-      finally:
-        await dialerNode.stopTestNode()
-        await listenerNode.stopTestNode()
-        await peers.dialer.stop()
-        await peers.listener.stop()
+        largePayload = ChannelInscribePayload(
+          channelId: largeCid,
+          inscription: newSeq[byte](70_000),
+          parent: default(Hash32),
+          signer: testTxKeyPair.pubkey,
+        )
+        largeOp = createChannelInscribeOp(largePayload)
+        largeMtx = MantleTx(ops: @[largeOp])
+        largeTxHash = mantleTxHash(largeMtx).get
+        largeSig = sign(testTxKeyPair.seckey, largeTxHash)
+        largeTx = SignedMantleTx(
+          tx: largeMtx,
+          opProofs: @[OpProof(kind: opfChannelInscribe, ed25519SigProof: largeSig)],
+        )
+        largeHtx = mkHashedSignedTx(largeTx, largeTxHash)
+      check:
+        largeTx.byteLen > 65536
+        waitUntil((await peers.dialer.broadcast(TestMempoolTopic, largeHtx)).isOk)
+        waitUntil(listenerNode.processor.mempool.len == 2)
+    finally:
+      await dialerNode.stopTestNode()
+      await listenerNode.stopTestNode()
+      await peers.dialer.stop()
+      await peers.listener.stop()
 
   asyncTest "GossipSub: subscribes, broadcasts, and applies proposals via local reconstruction":
-    withTempDir(tmpDir, "test_p2p_gossip_proposals"):
+    let
+      peers = await createBootstrapPeers()
+      genesis = createGenesisBlock(testValidGenesisTx())
+      listenerNode = initTestLBNode(peers.listener, genesis)
+      dialerNode = initTestLBNode(peers.dialer, genesis)
+    try:
+      await listenerNode.initializeNetworking()
+      await dialerNode.initializeNetworking()
+
+      check waitUntil(peers.dialer.switch.isConnected(peers.listenerPeerId))
+
       let
-        peers = await createBootstrapPeers()
-        genesis = createGenesisBlock(testValidGenesisTx())
-        listenerNode = initTestLBNode(peers.listener, genesis, tmpDir / "listener")
-        dialerNode = initTestLBNode(peers.dialer, genesis, tmpDir / "dialer")
-      try:
-        await listenerNode.initializeNetworking()
-        await dialerNode.initializeNetworking()
+        sampleBlock = childValidBlock(genesis.header, blockId(genesis.header), SlotNumber(1), [])
+        sampleProposal = Proposal(
+          header: sampleBlock.header,
+          references: default(References),
+          signature: sampleBlock.signature
+        )
 
-        check waitUntil(peers.dialer.switch.isConnected(peers.listenerPeerId))
+      # Wait until GossipSub exchanges topic subscriptions and broadcast reaches listener
+      check:
+        waitUntil((await peers.dialer.broadcast(TestProposalTopic, sampleProposal)).isOk)
+        waitUntil(listenerNode.processor.consensus.hasBlock(blockId(sampleProposal.header)))
+        listenerNode.processor.consensus.canonicalTip.id == blockId(sampleProposal.header)
 
-        let
-          sampleBlock = childValidBlock(genesis.header, blockId(genesis.header), SlotNumber(1), [])
-          sampleProposal = Proposal(
-            header: sampleBlock.header,
-            references: default(References),
-            signature: sampleBlock.signature
-          )
+      # Verify reconstructed block content matches proposal
+      let reconstructedBlock = listenerNode.processor.db.getBlock(blockId(sampleProposal.header)).get()
+      check:
+        reconstructedBlock.header == sampleProposal.header
+        reconstructedBlock.signature == sampleProposal.signature
+        reconstructedBlock.txs.len == 0
 
-        # Wait until GossipSub exchanges topic subscriptions and broadcast reaches listener
-        check:
-          waitUntil((await peers.dialer.broadcast(TestProposalTopic, sampleProposal)).isOk)
-          waitUntil(listenerNode.processor.consensus.hasBlock(blockId(sampleProposal.header)))
-          listenerNode.processor.consensus.canonicalTip.id == blockId(sampleProposal.header)
+      # Broadcast proposal referencing a missing transaction (not in listener's mempool)
+      let
+        missingTx = minimalValidSignedTx()
+        missingBlock = childValidBlock(
+          sampleProposal.header, blockId(sampleProposal.header), SlotNumber(2), [missingTx])
+        missingProposal = Proposal(
+          header: missingBlock.header,
+          references: References(@[txReference(missingTx.hash)]),
+          signature: missingBlock.signature
+        )
 
-        # Verify reconstructed block content matches proposal
-        let reconstructedBlock = listenerNode.processor.db.getBlock(blockId(sampleProposal.header)).get()
-        check:
-          reconstructedBlock.header == sampleProposal.header
-          reconstructedBlock.signature == sampleProposal.signature
-          reconstructedBlock.txs.len == 0
+      check waitUntil((await peers.dialer.broadcast(TestProposalTopic, missingProposal)).isOk)
+      # Wait a brief moment to ensure validation ran and rejected it without adding to consensus
+      await sleepAsync(chronos.milliseconds(25))
+      check not listenerNode.processor.consensus.hasBlock(blockId(missingProposal.header))
 
-        # Broadcast proposal referencing a missing transaction (not in listener's mempool)
-        let
-          missingTx = minimalValidSignedTx()
-          missingBlock = childValidBlock(
-            sampleProposal.header, blockId(sampleProposal.header), SlotNumber(2), [missingTx])
-          missingProposal = Proposal(
-            header: missingBlock.header,
-            references: References(@[txReference(missingTx.hash)]),
-            signature: missingBlock.signature
-          )
+      # Malformed / Invalid: Proposal with unknown parent block
+      var unknownParentProposal = sampleProposal
+      unknownParentProposal.header.parentBlock[0] = 0xDE
+      unknownParentProposal.header.parentBlock[1] = 0xAD
+      unknownParentProposal.header.slot = SlotNumber(3)
+      check waitUntil((await peers.dialer.broadcast(TestProposalTopic, unknownParentProposal)).isOk)
+      await sleepAsync(chronos.milliseconds(25))
+      check not listenerNode.processor.consensus.hasBlock(blockId(unknownParentProposal.header))
 
-        check waitUntil((await peers.dialer.broadcast(TestProposalTopic, missingProposal)).isOk)
-        # Wait a brief moment to ensure validation ran and rejected it without adding to consensus
-        await sleepAsync(chronos.milliseconds(25))
-        check not listenerNode.processor.consensus.hasBlock(blockId(missingProposal.header))
-
-        # Malformed / Invalid: Proposal with unknown parent block
-        var unknownParentProposal = sampleProposal
-        unknownParentProposal.header.parentBlock[0] = 0xDE
-        unknownParentProposal.header.parentBlock[1] = 0xAD
-        unknownParentProposal.header.slot = SlotNumber(3)
-        check waitUntil((await peers.dialer.broadcast(TestProposalTopic, unknownParentProposal)).isOk)
-        await sleepAsync(chronos.milliseconds(25))
-        check not listenerNode.processor.consensus.hasBlock(blockId(unknownParentProposal.header))
-
-        # Malformed / Invalid: Proposal with future slot beyond wallclock
-        var futureProposal = sampleProposal
-        futureProposal.header.slot = listenerNode.processor.currentWallclockSlot() + SlotNumber(100)
-        check waitUntil((await peers.dialer.broadcast(TestProposalTopic, futureProposal)).isOk)
-        await sleepAsync(chronos.milliseconds(25))
-        check not listenerNode.processor.consensus.hasBlock(blockId(futureProposal.header))
-      finally:
-        await dialerNode.stopTestNode()
-        await listenerNode.stopTestNode()
-        await peers.dialer.stop()
-        await peers.listener.stop()
+      # Malformed / Invalid: Proposal with future slot beyond wallclock
+      var futureProposal = sampleProposal
+      futureProposal.header.slot = listenerNode.processor.currentWallclockSlot() + SlotNumber(100)
+      check waitUntil((await peers.dialer.broadcast(TestProposalTopic, futureProposal)).isOk)
+      await sleepAsync(chronos.milliseconds(25))
+      check not listenerNode.processor.consensus.hasBlock(blockId(futureProposal.header))
+    finally:
+      await dialerNode.stopTestNode()
+      await listenerNode.stopTestNode()
+      await peers.dialer.stop()
+      await peers.listener.stop()
 
   asyncTest "GossipSub deferred topic subscription: defers block topic while IBD is in progress":
-    withTempDir(tmpDir, "test_p2p_defer_ibd"):
-      let
-        peers = await createBootstrapPeers()
-        genesis = createGenesisBlock(testValidGenesisTx())
-        gid = blockId(genesis.header)
-        listenerNode = initTestLBNode(peers.listener, genesis, tmpDir / "listener")
-        dialerNode = initTestLBNode(peers.dialer, genesis, tmpDir / "dialer")
-        pendingFut = Future[void].Raising([CancelledError]).init("ibd_pending")
+    let
+      peers = await createBootstrapPeers()
+      genesis = createGenesisBlock(testValidGenesisTx())
+      gid = blockId(genesis.header)
+      listenerNode = initTestLBNode(peers.listener, genesis)
+      dialerNode = initTestLBNode(peers.dialer, genesis)
+      pendingFut = Future[void].Raising([CancelledError]).init("ibd_pending")
 
-      # Mount a pending sync handler on listener so dialer's IBD stays in progress
-      let pendingProto = LPProtocol.new(
-        codecs = @[testChainSyncProtocol],
-        handler = proc(conn: Connection, proto: string) {.async: (raises: [CancelledError]).} =
-          await pendingFut
-      )
-      pendingProto.started = true
-      peers.listener.switch.mount(pendingProto)
+    # Mount a pending sync handler on listener so dialer's IBD stays in progress
+    let pendingProto = LPProtocol.new(
+      codecs = @[testChainSyncProtocol],
+      handler = proc(conn: Connection, proto: string) {.async: (raises: [CancelledError]).} =
+        await pendingFut
+    )
+    pendingProto.started = true
+    peers.listener.switch.mount(pendingProto)
 
-      dialerNode.syncer = Syncer.init(
-        peers.dialer.switch,
-        dialerNode.processor,
-        testChainSyncProtocol,
-        proc(): seq[PeerId] = dialerNode.network.connectedPeerIds(),
-      )
+    dialerNode.syncer = Syncer.init(
+      peers.dialer.switch,
+      dialerNode.processor,
+      testChainSyncProtocol,
+      proc(): seq[PeerId] = dialerNode.network.connectedPeerIds(),
+    )
 
-      try:
-        await listenerNode.initializeNetworking()
-        await dialerNode.initializeNetworking()
+    try:
+      await listenerNode.initializeNetworking()
+      await dialerNode.initializeNetworking()
 
-        check:
-          waitUntil(peers.dialer.switch.isConnected(peers.listenerPeerId))
-          # Mempool topic is subscribed immediately on startup
-          dialerNode.network.isSubscribed(TestMempoolTopic)
-          # Block topic is NOT subscribed while IBD is in progress
-          not dialerNode.network.isSubscribed(TestProposalTopic)
+      check:
+        waitUntil(peers.dialer.switch.isConnected(peers.listenerPeerId))
+        # Mempool topic is subscribed immediately on startup
+        dialerNode.network.isSubscribed(TestMempoolTopic)
+        # Block topic is NOT subscribed while IBD is in progress
+        not dialerNode.network.isSubscribed(TestProposalTopic)
 
-        # Broadcasting on block topic fails because dialer is not subscribed
-        let
-          b1 = childBlock(genesis.header, gid, SlotNumber(1), [])
-          id1 = blockId(b1.header)
-          p1 = Proposal(header: b1.header, references: default(References), signature: b1.signature)
-          bcastRes = await peers.listener.broadcast(TestProposalTopic, p1)
-
-        check:
-          bcastRes.isErr
-          bcastRes.error == "No peers on libp2p topic"
-          not dialerNode.processor.consensus.hasBlock(id1)
-      finally:
-        pendingFut.cancelSoon()
-        await dialerNode.stopTestNode()
-        await listenerNode.stopTestNode()
-        await peers.dialer.stop()
-        await peers.listener.stop()
-
-  asyncTest "GossipSub deferred topic subscription: subscribes block topic and ingests proposals after IBD completes":
-    withTempDir(tmpDir, "test_p2p_ibd_complete"):
-      let
-        peers = await createBootstrapPeers()
-        genesis = createGenesisBlock(testValidGenesisTx())
-        gid = blockId(genesis.header)
-        listenerNode = initTestLBNode(peers.listener, genesis, tmpDir / "listener")
-        dialerNode = initTestLBNode(peers.dialer, genesis, tmpDir / "dialer")
-
-      # Add block b1 to listener (serving bootstrap node) and mount sync server on listener
+      # Broadcasting on block topic fails because dialer is not subscribed
       let
         b1 = childBlock(genesis.header, gid, SlotNumber(1), [])
         id1 = blockId(b1.header)
-      check (await listenerNode.processor.addBlock(b1, id1)).isOk
-      mountCryptarchiaSyncHandler(Syncer.init(peers.listener.switch, listenerNode.processor, testChainSyncProtocol, nil))
+        p1 = Proposal(header: b1.header, references: default(References), signature: b1.signature)
+        bcastRes = await peers.listener.broadcast(TestProposalTopic, p1)
 
-      dialerNode.syncer = Syncer.init(
-        peers.dialer.switch,
-        dialerNode.processor,
-        testChainSyncProtocol,
-        proc(): seq[PeerId] = dialerNode.network.connectedPeerIds(),
-      )
+      check:
+        bcastRes.isErr
+        bcastRes.error == "No peers on libp2p topic"
+        not dialerNode.processor.consensus.hasBlock(id1)
+    finally:
+      pendingFut.cancelSoon()
+      await dialerNode.stopTestNode()
+      await listenerNode.stopTestNode()
+      await peers.dialer.stop()
+      await peers.listener.stop()
 
-      try:
-        await listenerNode.initializeNetworking()
-        await dialerNode.initializeNetworking()
+  asyncTest "GossipSub deferred topic subscription: subscribes block topic and ingests proposals after IBD completes":
+    let
+      peers = await createBootstrapPeers()
+      genesis = createGenesisBlock(testValidGenesisTx())
+      gid = blockId(genesis.header)
+      listenerNode = initTestLBNode(peers.listener, genesis)
+      dialerNode = initTestLBNode(peers.dialer, genesis)
 
-        check:
-          waitUntil(peers.dialer.switch.isConnected(peers.listenerPeerId))
-          # 1. Dialer syncs b1 from listener via IBD
-          waitUntil(dialerNode.processor.consensus.hasBlock(id1))
-          dialerNode.processor.consensus.canonicalTip.id == id1
-          # 2. Upon IBD completion, syncer callback automatically subscribes to block gossip topic
-          waitUntil(dialerNode.network.isSubscribed(TestProposalTopic))
+    # Add block b1 to listener (serving bootstrap node) and mount sync server on listener
+    let
+      b1 = childBlock(genesis.header, gid, SlotNumber(1), [])
+      id1 = blockId(b1.header)
+    check (await listenerNode.processor.addBlock(b1, id1)).isOk
+    mountCryptarchiaSyncHandler(Syncer.init(peers.listener.switch, listenerNode.processor, testChainSyncProtocol, nil))
 
-        # 3. Subsequent proposals broadcast on blockTopic are received and applied
-        let
-          b2 = childBlock(b1.header, id1, SlotNumber(2), [])
-          id2 = blockId(b2.header)
-          p2 = Proposal(header: b2.header, references: default(References), signature: b2.signature)
+    dialerNode.syncer = Syncer.init(
+      peers.dialer.switch,
+      dialerNode.processor,
+      testChainSyncProtocol,
+      proc(): seq[PeerId] = dialerNode.network.connectedPeerIds(),
+    )
 
-        check:
-          waitUntil((await peers.listener.broadcast(TestProposalTopic, p2)).isOk)
-          waitUntil(dialerNode.processor.consensus.hasBlock(id2))
-          dialerNode.processor.consensus.canonicalTip.id == id2
-      finally:
-        await dialerNode.stopTestNode()
-        await listenerNode.stopTestNode()
-        await peers.dialer.stop()
-        await peers.listener.stop()
+    try:
+      await listenerNode.initializeNetworking()
+      await dialerNode.initializeNetworking()
+
+      check:
+        waitUntil(peers.dialer.switch.isConnected(peers.listenerPeerId))
+        # 1. Dialer syncs b1 from listener via IBD
+        waitUntil(dialerNode.processor.consensus.hasBlock(id1))
+        dialerNode.processor.consensus.canonicalTip.id == id1
+        # 2. Upon IBD completion, syncer callback automatically subscribes to block gossip topic
+        waitUntil(dialerNode.network.isSubscribed(TestProposalTopic))
+
+      # 3. Subsequent proposals broadcast on blockTopic are received and applied
+      let
+        b2 = childBlock(b1.header, id1, SlotNumber(2), [])
+        id2 = blockId(b2.header)
+        p2 = Proposal(header: b2.header, references: default(References), signature: b2.signature)
+
+      check:
+        waitUntil((await peers.listener.broadcast(TestProposalTopic, p2)).isOk)
+        waitUntil(dialerNode.processor.consensus.hasBlock(id2))
+        dialerNode.processor.consensus.canonicalTip.id == id2
+    finally:
+      await dialerNode.stopTestNode()
+      await listenerNode.stopTestNode()
+      await peers.dialer.stop()
+      await peers.listener.stop()
 
 suite "P2P stack — on-the-wire encoding":
   test "Network Wire Format: payloads on negotiated streams follow Logos Chain wire format spec":

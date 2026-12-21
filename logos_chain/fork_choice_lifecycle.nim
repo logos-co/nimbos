@@ -5,7 +5,7 @@
 #   * Apache v2 license (license terms in the root directory or at https://www.apache.org/licenses/LICENSE-2.0).
 # at your option, this file may not be copied, modified, or distributed except according to those terms.
 
-## Spec: [Cryptarchia Bootstrapping & Synchronization v1.0.2](https://github.com/logos-co/logos-lips/blob/663ae35d59d834784dd086cc5f14ec35e8dbecf5/docs/blockchain/raw/cryptarchia-v1-bootstr-sync.md)
+## Spec: [Cryptarchia Bootstrapping & Synchronization v1.2.0](https://github.com/logos-co/logos-lips/blob/9d1e928d8020554c9270f2de47d7f1acfaa1b1f2/docs/blockchain/raw/cryptarchia-bootstr-sync.md)
 
 {.push raises: [], gcsafe.}
 
@@ -16,8 +16,7 @@ import
   stew/byteutils,
   ./consensus/consensus_state,
   ./consensus/clock,
-  ./chain/block_processor,
-  ./node_state
+  ./chain/block_processor
 
 logScope:
   topics = "fork_choice_lifecycle"
@@ -31,14 +30,13 @@ type
   StartupForkChoiceReason {.pure.} = enum
     ExplicitFlag
     LibAtGenesis
-    NoSavedState
+    NoLastOnlineTime
     OfflineTooLong
     ClockSkew
     WithinGrace
 
   ForkChoiceLifecycle* = ref object
     processor: BlockProcessor
-    dataDir: string
     phase: LifecyclePhase
     prolongedBootstrapDuration: chronos.Duration
     prolongedBootFut: Future[void].Raising([CancelledError])
@@ -51,7 +49,7 @@ const
     ## Spec: T_offline = 20m offline grace period to restart without switching to Bootstrap rule.
   HeartbeatInterval = chronos.minutes(1)
 
-# https://github.com/logos-co/logos-lips/blob/663ae35d59d834784dd086cc5f14ec35e8dbecf5/docs/blockchain/raw/cryptarchia-v1-bootstr-sync.md#setting-the-fork-choice-rule
+# https://github.com/logos-co/logos-lips/blob/9d1e928d8020554c9270f2de47d7f1acfaa1b1f2/docs/blockchain/raw/cryptarchia-bootstr-sync.md#setting-the-fork-choice-rule
 func determineStartupForkChoiceRule(
     explicitBootstrapFlag: bool,
     isLibAtGenesis: bool,
@@ -63,62 +61,49 @@ func determineStartupForkChoiceRule(
   ## 2. LIB at Genesis -> Bootstrap
   ## 3. Missing last online timestamp -> Bootstrap
   ## 4. Offline duration > T_offline (20 minutes) -> Bootstrap
-  ## 5. Backwards clock skew (currentTimestampUnix < lastOnline) -> Online (per spec)
+  ## 5. Backwards clock skew (currentTimestampUnix < lastOnline) -> Bootstrap
   ## 6. Restart within grace period -> Online
   if explicitBootstrapFlag:
     return (ForkChoiceRule.Bootstrap, StartupForkChoiceReason.ExplicitFlag)
   if isLibAtGenesis:
     return (ForkChoiceRule.Bootstrap, StartupForkChoiceReason.LibAtGenesis)
   let lastOnline = lastOnlineTimestampUnix.valueOr:
-    return (ForkChoiceRule.Bootstrap, StartupForkChoiceReason.NoSavedState)
+    return (ForkChoiceRule.Bootstrap, StartupForkChoiceReason.NoLastOnlineTime)
   if currentTimestampUnix < lastOnline:
-    return (ForkChoiceRule.Online, StartupForkChoiceReason.ClockSkew)
+    return (ForkChoiceRule.Bootstrap, StartupForkChoiceReason.ClockSkew)
   if currentTimestampUnix - lastOnline > uint64(OfflineGracePeriodDuration.seconds):
     return (ForkChoiceRule.Bootstrap, StartupForkChoiceReason.OfflineTooLong)
   (ForkChoiceRule.Online, StartupForkChoiceReason.WithinGrace)
 
-func inspectSavedState(
-    savedState: Opt[NodeStateRecord], consensus: ConsensusState
-): tuple[lastOnline: Opt[uint64], effectiveLib: BlockId] =
-  # Until persistent block/tree storage is loaded on startup, `consensus` starts at genesis,
-  # so `hasBlock` is false for any non-genesis saved LIB and safely forces Bootstrap on restart.
-  let state = savedState.valueOr:
-    return (Opt.none(uint64), consensus.genesisId)
-  let lib =
-    if state.libBlockId == consensus.genesisId or
-        not consensus.hasBlock(state.libBlockId):
-      consensus.genesisId
-    else:
-      state.libBlockId
-  (Opt.some(state.lastOnlineTimestampUnix), lib)
-
 proc initLifecycle(
     processor: BlockProcessor,
-    dataDir: string,
+    nowUnix: WallclockSeconds,
     explicitBootstrap: bool,
     prolongedBootstrapDuration: chronos.Duration,
 ): ForkChoiceLifecycle =
+  # The start-up replay restored the LIB before this call. Thus the tree
+  # gives the LIB.
   let
-    savedState = loadNodeState(dataDir)
-    nowUnix = nowWallclockSeconds()
-    (lastOnlineOpt, effectiveLib) = inspectSavedState(savedState, processor.consensus)
+    consensus = processor.consensus
+    lastOnline = processor.db.lastOnline()
+    lib = consensus.latestImmutable.id
     (startupRule, startupReason) = determineStartupForkChoiceRule(
       explicitBootstrapFlag = explicitBootstrap,
-      isLibAtGenesis = effectiveLib == processor.consensus.genesisId,
-      lastOnlineTimestampUnix = lastOnlineOpt,
+      isLibAtGenesis = lib == consensus.genesisId,
+      lastOnlineTimestampUnix = lastOnline,
       currentTimestampUnix = nowUnix,
     )
 
   if startupReason == StartupForkChoiceReason.ClockSkew:
     warn "Clock skew detected; saved node state timestamp is in the future",
-      nowUnix = nowUnix,
-      savedLastOnlineUnix = lastOnlineOpt.valueOr(0'u64)
+      nowUnix,
+      savedLastOnlineUnix = lastOnline.valueOr(0'u64)
 
   info "Determined startup fork choice rule",
     rule = $startupRule,
     explicitBootstrap = explicitBootstrap,
-    hasSavedState = savedState.isSome,
-    effectiveLib = toHex(effectiveLib),
+    hasLastOnline = lastOnline.isSome,
+    lib = toHex(lib),
     reason = $startupReason
 
   if startupRule == ForkChoiceRule.Online:
@@ -126,7 +111,6 @@ proc initLifecycle(
 
   ForkChoiceLifecycle(
     processor: processor,
-    dataDir: dataDir,
     phase: LifecyclePhase.InitialBlockDownload,
     prolongedBootstrapDuration: prolongedBootstrapDuration,
   )
@@ -134,11 +118,11 @@ proc initLifecycle(
 proc init*(
     _: type ForkChoiceLifecycle,
     processor: BlockProcessor,
-    dataDir: string,
+    nowUnix: WallclockSeconds,
     explicitBootstrap = false,
     prolongedBootstrapDuration = ProlongedBootstrapDuration,
 ): ForkChoiceLifecycle =
-  initLifecycle(processor, dataDir, explicitBootstrap, prolongedBootstrapDuration)
+  initLifecycle(processor, nowUnix, explicitBootstrap, prolongedBootstrapDuration)
 
 func canProposeBlocks*(self: ForkChoiceLifecycle): bool =
   ## Spec: [Cryptarchia Bootstrapping & Synchronization - Proposing New Blocks]
@@ -146,12 +130,9 @@ func canProposeBlocks*(self: ForkChoiceLifecycle): bool =
   self.phase == LifecyclePhase.Online
 
 proc persist(self: ForkChoiceLifecycle) =
+  # The head record has the LIB. A storage error stops the node.
   if self.phase == LifecyclePhase.Online:
-    let
-      nowUnix = nowWallclockSeconds()
-      libId = self.processor.consensus.latestImmutable.id
-    saveNodeState(self.dataDir, nowUnix, libId).isOkOr:
-      warn "Failed to persist node state", error
+    self.processor.db.putLastOnline(nowWallclockSeconds())
 
 proc switchToOnline(self: ForkChoiceLifecycle) =
   notice "Switching to Online fork choice rule"

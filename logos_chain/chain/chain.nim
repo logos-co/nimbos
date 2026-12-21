@@ -115,7 +115,7 @@ func ledgerConfig*(settings: DeploymentSettings): LedgerConfig =
 
 func init*(
     T: type Chain,
-    kv: KvStore,
+    db: ChainDb,
     genesisBlock: ValidBlock,
     ledger: Ledger[BlockId],
     slotConfig: SlotConfig,
@@ -125,7 +125,7 @@ func init*(
   let secParam = max(securityParam, DefaultSecurityParam)
   T(
     genesisBlock: genesisBlock,
-    db: ChainDb.init(kv),
+    db: db,
     consensus: ConsensusState.init(
       genesisHeader = genesisBlock.header,
       securityParam = secParam,
@@ -163,8 +163,10 @@ proc init*(
         validGenesisTx, blockId(genesisBlock.header), param.epochNonce, sdp,
         cfg).valueOr:
       return err("chain: failed to build the genesis state: " & $error)
+    db = ChainDb.open(kv, blockId(genesisBlock.header)).valueOr:
+      return err("chain: " & error)
   ok(T.init(
-    kv,
+    db,
     genesisBlock,
     Ledger[BlockId].init(
       blockId(genesisBlock.header), genesisState, cfg, leaderProofVerifier,
@@ -243,11 +245,12 @@ proc switchToOnline*(chain: var Chain) =
   if chain.consensus.forkChoiceRule == ForkChoiceRule.Online:
     return
   chain.consensus.switchToOnline()
-  # Advances LIB held at genesis during Bootstrap; O(1) no-op on grace-period restarts
-  # once persistent startup reload restores `latestImmutable` (`immHeight == oldImmHeight`).
+  # Advances the LIB that the Bootstrap rule held. The start-up replay restores
+  # the stored LIB, so this is an O(1) no-op on a restart in the grace period
+  # (`immHeight == oldImmHeight`).
   var w: ChainWrite
   chain.updateLibAndPrune(w)
-  chain.db.commit(w)
+  chain.db.commit(w, chain.consensus.canonicalTip.id, chain.consensus.latestImmutable.id)
 
 proc handleTipChange(
     chain: var Chain,
@@ -417,14 +420,18 @@ proc applyValidBlock(
   if not chain.consensus.addHeaderAndTryUpdateTip(validBlk.header, id):
     chain.orphanPool.reject(id)
     return err(BlockApplyError(kind: UnviableFork))
+  let height = chain.consensus.blockHeight(id).valueOr:
+    raiseAssert "Chain invariant violated: the tree does not have the block that it accepted"
   chain.ledger.commitUpdate(id, preparedState)
   let newTip = chain.consensus.canonicalTip.id
-  # The block and the deletes of the pruned fork blocks go to the store in one
-  # batch. The reorg walks read the old branch before the batch commits.
+  # The block, its summary, the head and the deletes of the pruned fork blocks
+  # go to the store in one batch. The reorg walks read the old branch before
+  # the batch commits. No `await` and no early return is between the tree
+  # change and the commit, so the store never has a part of a block apply.
   var w: ChainWrite
   chain.handleTipChange(oldTip, newTip, validBlk, id, w)
-  w.putBlock(id, validBlk)
-  chain.db.commit(w)
+  w.putBlock(id, validBlk, height)
+  chain.db.commit(w, newTip, chain.consensus.latestImmutable.id)
   chain.mempool.pruneExpiredTxs(curSlot)
   ok()
 

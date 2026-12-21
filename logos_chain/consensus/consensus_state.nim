@@ -134,6 +134,15 @@ proc tryUpdateLib*(cs: ConsensusState): seq[BlockId] =
       return cs.localTree.pruneForks(newImm.id, oldImmHeight)
   @[]
 
+proc restoreImmutable*(cs: ConsensusState, id: BlockId) =
+  ## Sets the LIB to `id`. `id` is on the chain of the canonical tip.
+  cs.latestImmutable = cs.localTree.blockInfo(id).valueOr:
+    raiseAssert "ConsensusState invariant violated: restored immutable block missing"
+  # After the start-up replay the tree is one chain. Thus the call deletes no
+  # block. It removes only the per-height entries up to the LIB, which would
+  # stay for the life of the process without it.
+  discard cs.localTree.pruneForks(id, 0'u64)
+
 proc densityOf(
     cs: ConsensusState,
     tipId: BlockId,

@@ -21,8 +21,8 @@ import
   stew/[byteutils, io2],
   stint,
   ../testutil,
+  ../db/mem_kvstore,
   ../../logos_chain/chain/chain,
-  ../../logos_chain/db/kvstore,
   ../../logos_chain/deployment/deployment_settings,
   ../../logos_chain/ledger/poq_verifier
 

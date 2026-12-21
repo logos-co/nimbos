@@ -12,11 +12,11 @@ import
   chronos, presto, presto/server,
   bearssl/rand,
   metrics, metrics/chronos_httpserver,
-  stew/byteutils,
-  ./chain/[block_processor, gossip_processor],
-  ./[conf, process_state, fork_choice_lifecycle],
+  stew/[byteutils, io2],
+  ./chain/[block_processor, gossip_processor, recovery],
+  ./[conf, filepath, process_state, fork_choice_lifecycle],
   ./core/utils,
-  ./db/kvstore,
+  ./db/[kvstore, kvstore_sqlite],
   ./deployment/deployment_settings,
   ./networking/network,
   ./sync/syncer,
@@ -27,6 +27,7 @@ from libp2p/protocols/pubsub/pubsub import ValidationResult
 from libp2p/protocols/pubsub/gossipsub import
   TopicParams, init
 
+from std/os import `/`
 from std/random import randomize
 from taskpools import Taskpool, new, shutdown
 
@@ -49,6 +50,7 @@ type
     taskpool*: Taskpool
     prover*: Prover
       ## nil where the native prover libraries do not link (Windows).
+    kv: KvStore
 
 proc init*(
     T: type LBNode,
@@ -94,10 +96,33 @@ proc init*(
     return Opt.none(LBNode)
 
   let
-    chain = Chain.init(memKvStore(), deploymentSettings).valueOr:
-      fatal "Failed to initialize chain", err = error
-      return Opt.none(LBNode)
-    genesisBlock = chain.genesisBlock
+    dbDir = string(config.dataDir) / "db"
+    dbPath = dbDir / ("chain-v" & $ChainDbVersion & ".sqlite3")
+    removeHint =
+      "Remove the directory " & dbDir & ". The node then syncs from genesis"
+  secureCreatePath(dbDir).isOkOr:
+    fatal "Failed to create the database directory",
+      path = dbDir, err = ioErrorMsg(error)
+    return Opt.none(LBNode)
+  # No failure path of this proc closes the store. On each of them the process
+  # ends at once and the operating system releases the file lock. SQLite keeps
+  # the WAL file and recovers it at the next open.
+  let kv = sqliteKvStore(dbPath).valueOr:
+    fatal "Failed to open the database", path = dbPath, err = error
+    return Opt.none(LBNode)
+  var chain = Chain.init(kv, deploymentSettings).valueOr:
+    fatal "Failed to initialize chain", err = error, path = dbPath
+    return Opt.none(LBNode)
+  chain.restore(
+    proc(): bool = ProcessState.stopping().isSome
+  ).isOkOr:
+    if ProcessState.stopping().isSome:
+      notice "Shutting down during the replay of the stored chain", reason = error
+    else:
+      fatal "Failed to restore the stored chain",
+        err = error, path = dbPath, hint = removeHint
+    return Opt.none(LBNode)
+  let genesisBlock = chain.genesisBlock
   block:
     let genesisState = genesisBlock.txs[0]
     var leaderKeyBytes: array[EdPublicKeySize, byte]
@@ -131,9 +156,11 @@ proc init*(
       error "Failed to initialize node", err = error
       return Opt.none(LBNode)
     processor = BlockProcessor.new(chain)
+    # The node is not on the network during the replay of the stored chain.
+    # Thus the replay time is a part of the absence.
     lifecycle = ForkChoiceLifecycle.init(
       processor,
-      string(config.dataDir),
+      nowWallclockSeconds(),
       explicitBootstrap = config.bootstrap,
     )
     nodeSyncer = Syncer.init(
@@ -147,7 +174,8 @@ proc init*(
     chainSyncProtocol = netConfig.era.chainSyncProtocol,
     genesisBlockId = blockId(genesisBlock.header)
 
-  # Created last so every earlier failure path has nothing to release.
+  # Created last. No earlier failure path has a task pool to release. The
+  # store is open on those paths, and it needs no close there.
   let numThreads =
     if config.numThreads == ThreadCount(0):
       max(minThreadCount, min(countProcessors(), maxThreadCount))
@@ -180,7 +208,8 @@ proc init*(
     lifecycle: lifecycle,
     shutdownEvent: newAsyncEvent(),
     taskpool: taskpool,
-    prover: zkProver)
+    prover: zkProver,
+    kv: kv)
 
 when defined(windows):
   from winservice import reportServiceStatusSuccess
@@ -270,6 +299,11 @@ proc stop(node: LBNode) {.async: (raises: []).} =
   node.taskpool.shutdown()
   if node.prover != nil:
     node.prover.close()
+
+proc closeStore*(node: LBNode) =
+  ## Closes the block store. Call it after the last turn of the event loop.
+  node.kv.close().isOkOr:
+    warn "Failed to close the block store", err = error
 
 proc initializeNetworking*(node: LBNode) {.async: (raises: [CancelledError]).} =
   node.installMessageValidators()
