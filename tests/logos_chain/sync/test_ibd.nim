@@ -525,7 +525,7 @@ suite "sync/initial_block_download (IBD requester loop)":
       # Keep client's localTip on a taller fork after batch 1 (128 blocks) so goodPeer needs additionalBlocks.
       clientForkTip = extendChainAfterGenesis(clientChain, MaxRequestBlocks + 1)
       idB128 = extendChainAfterGenesis(badChain, MaxRequestBlocks, startSlot = 2)
-      b128Hdr = badChain.blockStore.getBlock(idB128).get.header
+      b128Hdr = badChain.db.getBlock(idB128).get.header
       b129Bad = mkChildValidBlock(b128Hdr, idB128, s129)
       b129Good = childValidBlock(b128Hdr, idB128, s129, [])
       idB129 = blockId(b129Good.header)
@@ -564,7 +564,7 @@ suite "sync/initial_block_download (IBD requester loop)":
       clientChain = initTestChain(genesis, securityParam = k)
       clientForkTip = extendChainAfterGenesis(clientChain, MaxRequestBlocks + 1)
       idB128 = extendChainAfterGenesis(serverChain, MaxRequestBlocks, startSlot = 2)
-      b128Hdr = serverChain.blockStore.getBlock(idB128).get.header
+      b128Hdr = serverChain.db.getBlock(idB128).get.header
       b129 = childValidBlock(b128Hdr, idB128, s129, [])
       b130 = childValidBlock(b129.header, blockId(b129.header), s130, [])
       targetTip = blockId(b130.header)

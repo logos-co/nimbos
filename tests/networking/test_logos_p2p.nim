@@ -362,7 +362,7 @@ suite "P2P stack — GossipSub topics (Logos Chain wire topics)":
           listenerNode.processor.consensus.canonicalTip.id == blockId(sampleProposal.header)
 
         # Verify reconstructed block content matches proposal
-        let reconstructedBlock = listenerNode.processor.blockStore.getBlock(blockId(sampleProposal.header)).get()
+        let reconstructedBlock = listenerNode.processor.db.getBlock(blockId(sampleProposal.header)).get()
         check:
           reconstructedBlock.header == sampleProposal.header
           reconstructedBlock.signature == sampleProposal.signature

@@ -94,6 +94,17 @@ const
   MaxBlockSize* = 2_097_152
   DefaultHash32 = default(Hash32)
   DefaultBlockId* = default(BlockId)
+  MaxBlockWireSize* = uint64(
+    MaxBlockSize + (1 + MaxUncles) * SignedHeaderSize +
+    (2 + MaxBlockTxs) * sizeof(uint64))
+    ## Largest sync-wire block: a signed header, ``MaxUncles`` uncles, and the
+    ## transactions, plus the uncle count, the tx count, and a u64 prefix per tx.
+  BlockWireConfig* = BincodeConfig(
+    byteOrder: LittleEndian,
+    intSize: 8,
+    sizeLimit: MaxBlockWireSize,
+  )
+    ## Encoding of a block on the sync wire and in the block store.
 
 deriveBincode(ProofOfLeadership)
 deriveBincode(Header)
