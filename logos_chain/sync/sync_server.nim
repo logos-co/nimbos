@@ -118,7 +118,7 @@ func failureResp(msg: string): DownloadBlocksResponse =
 proc serveDownloadBlocksRequest(
     conn: Connection,
     consensus: ConsensusState,
-    blockStore: BlockStore,
+    db: ChainDb,
     req: DownloadBlocksRequest,
     ibdInProgress: bool,
 ) {.async: (raises: [BincodeError, LPStreamError, CancelledError]).} =
@@ -162,20 +162,10 @@ proc serveDownloadBlocksRequest(
     targetBlock = sbyteutils.toHex(req.targetBlock), count = sendIds.len
   var blocksSent = 0
   for i in countdown(sendIds.high, 0):
-    let
-      blk = blockStore.getBlock(sendIds[i]).valueOr:
-        debug "Sync handler: block load failed", blockId = sbyteutils.toHex(sendIds[i])
-        await writeResp(failureResp("block load failed"))
-        debug "Sync handler: download failure response ok",
-          targetBlock = sbyteutils.toHex(req.targetBlock)
-        return
-      innerWire = try:
-        encode(blk, cryptarchiaSyncBincodeConfig)
-      except BincodeError:
-        @[]
-    if innerWire.len == 0:
-      debug "Sync handler: block encode failed", blockId = sbyteutils.toHex(sendIds[i])
-      await writeResp(failureResp("block encode failed"))
+    # The stored bytes of a block are its sync wire bytes.
+    let innerWire = db.blockBytes(sendIds[i]).valueOr:
+      debug "Sync handler: block load failed", blockId = sbyteutils.toHex(sendIds[i])
+      await writeResp(failureResp("block load failed"))
       debug "Sync handler: download failure response ok",
         targetBlock = sbyteutils.toHex(req.targetBlock)
       return
@@ -202,7 +192,7 @@ proc dispatchCryptarchiaSyncRequest(
     debug "Sync handler: download request decode ok",
       targetBlock = sbyteutils.toHex(reqMsg.downloadBlocksRequest.targetBlock)
     await serveDownloadBlocksRequest(
-      conn, syncer.consensus, syncer.processor.blockStore,
+      conn, syncer.consensus, syncer.processor.db,
       reqMsg.downloadBlocksRequest, ibdInProgress)
 
 proc mountCryptarchiaSyncHandler*(

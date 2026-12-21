@@ -16,6 +16,7 @@ import
   ./chain/[block_processor, gossip_processor],
   ./[conf, process_state, fork_choice_lifecycle],
   ./core/utils,
+  ./db/kvstore,
   ./deployment/deployment_settings,
   ./networking/network,
   ./sync/syncer,
@@ -93,7 +94,7 @@ proc init*(
     return Opt.none(LBNode)
 
   let
-    chain = Chain.init(deploymentSettings).valueOr:
+    chain = Chain.init(MemKvStore.init().kvStore, deploymentSettings).valueOr:
       fatal "Failed to initialize chain", err = error
       return Opt.none(LBNode)
     genesisBlock = chain.genesisBlock

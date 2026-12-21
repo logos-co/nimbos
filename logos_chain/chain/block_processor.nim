@@ -77,8 +77,8 @@ func new*(T: type BlockProcessor, chain: sink Chain): T =
 func consensus*(bp: BlockProcessor): ConsensusState =
   bp.chain.consensus
 
-func blockStore*(bp: BlockProcessor): BlockStore =
-  bp.chain.blockStore
+func db*(bp: BlockProcessor): ChainDb =
+  bp.chain.db
 
 func orphanPool*(bp: BlockProcessor): OrphanPool =
   bp.chain.orphanPool

@@ -15,12 +15,13 @@ import
   stint,
   ../core/types,
   ../consensus/[clock, consensus_state],
+  ../db/kvstore,
   ../deployment/deployment_settings,
   ../ledger/[ledger, stake_inference],
   ../mempool,
-  ./[block_store, block_validation, genesis, orphan_pool, proposal, uncle_validation]
+  ./[block_validation, chain_db, genesis, orphan_pool, proposal, uncle_validation]
 
-export types, genesis, block_store, mempool, block_validation, orphan_pool, proposal,
+export types, genesis, chain_db, mempool, block_validation, orphan_pool, proposal,
   uncle_validation, consensus_state
 export ledger except config
 
@@ -29,7 +30,7 @@ const DefaultSecurityParam*: uint64 = 1'u64
 type
   Chain* = object
     genesisBlock*: ValidBlock
-    blockStore*: BlockStore
+    db*: ChainDb
     consensus*: ConsensusState
     ledger*: Ledger[BlockId]
     mempool*: Mempool
@@ -114,6 +115,7 @@ func ledgerConfig*(settings: DeploymentSettings): LedgerConfig =
 
 func init*(
     T: type Chain,
+    kv: KvStore,
     genesisBlock: ValidBlock,
     ledger: Ledger[BlockId],
     slotConfig: SlotConfig,
@@ -123,7 +125,7 @@ func init*(
   let secParam = max(securityParam, DefaultSecurityParam)
   T(
     genesisBlock: genesisBlock,
-    blockStore: BlockStore.init(genesisBlock),
+    db: ChainDb.init(kv),
     consensus: ConsensusState.init(
       genesisHeader = genesisBlock.header,
       securityParam = secParam,
@@ -138,6 +140,7 @@ func init*(
 
 proc init*(
     T: type Chain,
+    kv: KvStore,
     settings: DeploymentSettings,
     leaderProofVerifier: LeaderProofVerifier = verifyLeaderProof,
     poqVerifier: ProofOfQuotaVerifier = verifyProofOfQuota,
@@ -161,6 +164,7 @@ proc init*(
         cfg).valueOr:
       return err("chain: failed to build the genesis state: " & $error)
   ok(T.init(
+    kv,
     genesisBlock,
     Ledger[BlockId].init(
       blockId(genesisBlock.header), genesisState, cfg, leaderProofVerifier,
@@ -184,7 +188,7 @@ proc readdBranchTxs(chain: var Chain, fromId, toId: BlockId) =
   let nowSlot = chain.currentWallclockSlot()
   var curr = fromId
   while not curr.isZero and curr != toId:
-    let b = chain.blockStore.getBlock(curr).valueOr:
+    let b = chain.db.getBlock(curr).valueOr:
       warn "Missing block during reorg transaction re-addition",
           missingBlockId = curr, toId = toId
       break
@@ -192,13 +196,20 @@ proc readdBranchTxs(chain: var Chain, fromId, toId: BlockId) =
       discard chain.mempool.add(vtx, nowSlot)
     curr = header(b).parentBlock
 
-proc removeBranchTxs(chain: var Chain, fromId, toId: BlockId) =
+proc removeBranchTxs(
+    chain: var Chain, fromId, toId: BlockId, newBlk: ValidBlock, newId: BlockId
+) =
   var curr = fromId
   while not curr.isZero and curr != toId:
-    let b = chain.blockStore.getBlock(curr).valueOr:
-      warn "Missing block during reorg transaction removal",
+    let
+      # The new block is not in the store until the batch of its apply commits.
+      stored =
+        if curr == newId: Opt.some(newBlk)
+        else: chain.db.getBlock(curr)
+      b = stored.valueOr:
+        warn "Missing block during reorg transaction removal",
           missingBlockId = curr, toId = toId
-      break
+        break
     chain.mempool.pruneTxs(b.txs)
     curr = header(b).parentBlock
 
@@ -214,12 +225,12 @@ func pruneStatesBeforeLib(chain: var Chain, newLibId, oldLibId: BlockId) =
     curr = chain.consensus.parentOf(curr).valueOr:
       break
 
-proc updateLibAndPrune(chain: var Chain) =
+proc updateLibAndPrune(chain: var Chain, w: var ChainWrite) =
   let
     oldLibId = chain.consensus.latestImmutable.id
     prunedBlockIds = chain.consensus.tryUpdateLib()
   for prunedId in prunedBlockIds:
-    chain.blockStore.del(prunedId)
+    w.delBlock(prunedId)
     chain.ledger.pruneStateAt(prunedId)
   let newLibId = chain.consensus.latestImmutable.id
   if newLibId != oldLibId:
@@ -234,9 +245,17 @@ proc switchToOnline*(chain: var Chain) =
   chain.consensus.switchToOnline()
   # Advances LIB held at genesis during Bootstrap; O(1) no-op on grace-period restarts
   # once persistent startup reload restores `latestImmutable` (`immHeight == oldImmHeight`).
-  chain.updateLibAndPrune()
+  var w: ChainWrite
+  chain.updateLibAndPrune(w)
+  chain.db.commit(w)
 
-proc handleTipChange(chain: var Chain, oldTip, newTip: BlockId) =
+proc handleTipChange(
+    chain: var Chain,
+    oldTip, newTip: BlockId,
+    newBlk: ValidBlock,
+    newId: BlockId,
+    w: var ChainWrite,
+) =
   if newTip == oldTip:
     return
   # Active tip advanced: handles both normal block extensions (lcaId == oldTip)
@@ -248,7 +267,7 @@ proc handleTipChange(chain: var Chain, oldTip, newTip: BlockId) =
   # 2. tryUpdateLib after mempool reorg: ensures fork pruning does not delete orphaned blocks before transactions are restored.
   # 3. Prune fork states and canonical states older than the new immutable block (retaining latestImmutable.id as anchor).
   chain.readdBranchTxs(oldTip, lcaId)
-  chain.removeBranchTxs(newTip, lcaId)
+  chain.removeBranchTxs(newTip, lcaId, newBlk, newId)
   # TODO: In Bootstrap mode, LIB advancement and state pruning are suspended to allow
   # deep fork reorganizations per Ouroboros Genesis. To prevent unbounded memory growth
   # during Initial Block Download and the 24h prolonged bootstrap period:
@@ -259,7 +278,7 @@ proc handleTipChange(chain: var Chain, oldTip, newTip: BlockId) =
   # 3. On parent state lookup miss during deep fork evaluation, replay already-validated
   #    blocks from the nearest checkpoint without re-verifying proofs.
   if chain.consensus.forkChoiceRule == ForkChoiceRule.Online:
-    chain.updateLibAndPrune()
+    chain.updateLibAndPrune(w)
 
 func toBlockApplyError*(err: BlockValidationError): BlockApplyError =
   case err.kind
@@ -398,10 +417,14 @@ proc applyValidBlock(
   if not chain.consensus.addHeaderAndTryUpdateTip(validBlk.header, id):
     chain.orphanPool.reject(id)
     return err(BlockApplyError(kind: UnviableFork))
-  chain.blockStore.put(id, validBlk)
   chain.ledger.commitUpdate(id, preparedState)
   let newTip = chain.consensus.canonicalTip.id
-  chain.handleTipChange(oldTip, newTip)
+  # The block and the deletes of the pruned fork blocks go to the store in one
+  # batch. The reorg walks read the old branch before the batch commits.
+  var w: ChainWrite
+  chain.handleTipChange(oldTip, newTip, validBlk, id, w)
+  w.putBlock(id, encodeStoredBlock(validBlk))
+  chain.db.commit(w)
   chain.mempool.pruneExpiredTxs(curSlot)
   ok()
 

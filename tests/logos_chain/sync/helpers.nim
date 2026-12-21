@@ -16,6 +16,7 @@ import
   ../../ledger/sdp/test_helpers,
   ../../../logos_chain/chain/[chain, block_processor],
   ../../../logos_chain/core/types,
+  ../../../logos_chain/db/kvstore,
   ../../../logos_chain/ledger/ledger,
   ../../../logos_chain/sync/[framing, types, sync_server, syncer]
 from ../../../logos_chain/core/mantle/primitives import SlotNumber
@@ -49,6 +50,7 @@ proc initTestChain*(
             config).valueOr:
           raiseAssert "initTestChain: genesis state: " & $error
   Chain.init(
+    MemKvStore.init().kvStore,
     genesis,
     Ledger[BlockId].init(gid, state, config, verifier),
     SlotConfig(genesisTime: genesisTime, slotDurationSeconds: 1),
@@ -123,7 +125,9 @@ proc seedValidBlock*(chain: Chain, blk: ValidBlock): bool =
   let id = blockId(blk.header)
   if not chain.consensus.addHeaderAndTryUpdateTip(blk.header, id):
     return false
-  chain.blockStore.put(id, blk)
+  var w: ChainWrite
+  w.putBlock(id, encodeStoredBlock(blk))
+  chain.db.commit(w)
   true
 
 proc extendChainAfterGenesis*(

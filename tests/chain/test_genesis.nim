@@ -14,6 +14,7 @@ import
   stew/io2,
   ../../logos_chain/core/mantle/tx_hashing,
   ../../logos_chain/chain/chain,
+  ../../logos_chain/db/kvstore,
   ../../logos_chain/deployment/deployment_settings,
   ../testutil
 
@@ -43,7 +44,7 @@ suite "chain/genesis":
       ds = devnetDeploymentSettings
       gstate = ds.cryptarchia.genesisState
       genesisTx = gstate.validGenesisTx
-      testChain = Chain.init(ds).valueOr:
+      testChain = Chain.init(MemKvStore.init().kvStore, ds).valueOr:
         fail "Chain.init: " & $error
       gb = testChain.genesisBlock
 
