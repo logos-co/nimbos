@@ -55,7 +55,7 @@ proc initTestChain*(
             config).valueOr:
           raiseAssert "initTestChain: genesis state: " & $error
   Chain.init(
-    MemKvStore.init().kvStore,
+    memKvStore(),
     genesis,
     Ledger[BlockId].init(
       gid, state, config, verifier, zkSigVerifier = zkSigVerifier),
@@ -132,7 +132,7 @@ proc seedValidBlock*(chain: Chain, blk: ValidBlock): bool =
   if not chain.consensus.addHeaderAndTryUpdateTip(blk.header, id):
     return false
   var w: ChainWrite
-  w.putBlock(id, encodeStoredBlock(blk))
+  w.putBlock(id, blk)
   chain.db.commit(w)
   true
 

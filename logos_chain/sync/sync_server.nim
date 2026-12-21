@@ -162,7 +162,6 @@ proc serveDownloadBlocksRequest(
     targetBlock = sbyteutils.toHex(req.targetBlock), count = sendIds.len
   var blocksSent = 0
   for i in countdown(sendIds.high, 0):
-    # The stored bytes of a block are its sync wire bytes.
     let innerWire = db.blockBytes(sendIds[i]).valueOr:
       debug "Sync handler: block load failed", blockId = sbyteutils.toHex(sendIds[i])
       await writeResp(failureResp("block load failed"))

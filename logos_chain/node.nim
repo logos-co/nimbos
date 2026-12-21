@@ -94,7 +94,7 @@ proc init*(
     return Opt.none(LBNode)
 
   let
-    chain = Chain.init(MemKvStore.init().kvStore, deploymentSettings).valueOr:
+    chain = Chain.init(memKvStore(), deploymentSettings).valueOr:
       fatal "Failed to initialize chain", err = error
       return Opt.none(LBNode)
     genesisBlock = chain.genesisBlock

@@ -23,7 +23,7 @@ const
 
 type
   ChainDb* = ref object
-    ## Typed block store over a `KvStore`.
+    ## Stored blocks, by block id.
     kv: KvStore
 
   ChainWrite* = object
@@ -53,16 +53,17 @@ proc getBlock*(db: ChainDb, id: BlockId): Opt[ValidBlock] =
   ## The stored block `id`, or `none` when the store does not have it.
   decodeStoredBlock(?db.blockBytes(id))
 
-func putBlock*(w: var ChainWrite, id: BlockId, bytes: sink seq[byte]) =
+proc putBlock*(w: var ChainWrite, id: BlockId, blk: ValidBlock) =
   ## Adds the write of the block `id` to the change set.
-  w.batch.put(blockKey(id), bytes)
+  w.batch.put(blockKey(id), encodeStoredBlock(blk))
 
 func delBlock*(w: var ChainWrite, id: BlockId) =
   ## Adds the delete of the block `id` to the change set.
   w.batch.del(blockKey(id))
 
-proc commit*(db: ChainDb, w: ChainWrite) =
-  ## Writes the change set to the store as one atomic batch.
+proc commit*(db: ChainDb, w: var ChainWrite) =
+  ## Writes the change set to the store as one atomic batch. `w` is empty
+  ## after the call.
   db.kv.write(w.batch).isOkOr:
     storageFailure(error)
 
