@@ -58,7 +58,7 @@ suite "chain/uncle_selection":
         if cmpMem(unsafeAddr id2a[0], unsafeAddr id2b[0], sizeof(BlockId)) < 0: uSlot2a.header
         else: uSlot2b.header
       uncles = selectUncles(
-        chain.consensus, chain.blockStore, chain.ledger,
+        chain.consensus, chain.db, chain.ledger,
         blockId(b3.header), SlotNumber(10))
 
     check:
@@ -89,7 +89,7 @@ suite "chain/uncle_selection":
       check chain.tryApplyBlock(blk).isOk
 
     let uncles = selectUncles(
-      chain.consensus, chain.blockStore, chain.ledger,
+      chain.consensus, chain.db, chain.ledger,
       blockId(bTip.header), SlotNumber(10))
     check:
       uncles.len == 1

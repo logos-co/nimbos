@@ -310,7 +310,7 @@ suite "chain/proposal":
 
     let proposal = chain.mempool.constructProposal(
       consensus = chain.consensus,
-      blockStore = chain.blockStore,
+      db = chain.db,
       ledger = chain.ledger,
       currentSlot = SlotNumber(10),
       parentBlock = gid,
@@ -374,7 +374,7 @@ suite "chain/proposal":
     # Both uValid (slot 6) and siblingCarrier (slot 8) are valid uncles off b2 on b3's chain.
     let proposal = chain.mempool.constructProposal(
       consensus = chain.consensus,
-      blockStore = chain.blockStore,
+      db = chain.db,
       ledger = chain.ledger,
       currentSlot = SlotNumber(10),
       parentBlock = blockId(b3.header),
@@ -398,7 +398,7 @@ suite "chain/proposal":
     check:
       chain.mempool.constructProposal(
         consensus = chain.consensus,
-        blockStore = chain.blockStore,
+        db = chain.db,
         ledger = chain.ledger,
         currentSlot = SlotNumber(11),
         parentBlock = unknownParent,
@@ -407,7 +407,7 @@ suite "chain/proposal":
       ).error == ProposalError.UnknownParent
       chain.mempool.constructProposal(
         consensus = chain.consensus,
-        blockStore = chain.blockStore,
+        db = chain.db,
         ledger = chain.ledger,
         currentSlot = SlotNumber(11),
         parentBlock = blockId(b1.header),
@@ -416,7 +416,7 @@ suite "chain/proposal":
       ).error == ProposalError.MissingLedgerState
       chain.mempool.constructProposal(
         consensus = chain.consensus,
-        blockStore = chain.blockStore,
+        db = chain.db,
         ledger = chain.ledger,
         currentSlot = proposal.header.slot,
         parentBlock = blockId(proposal.header),
@@ -425,7 +425,7 @@ suite "chain/proposal":
       ).error == ProposalError.SlotNotAfterParent
       chain.mempool.constructProposal(
         consensus = chain.consensus,
-        blockStore = chain.blockStore,
+        db = chain.db,
         ledger = chain.ledger,
         currentSlot = high(SlotNumber),
         parentBlock = blockId(proposal.header),

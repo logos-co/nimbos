@@ -15,7 +15,7 @@ import
   ../consensus/consensus_state,
   ../core/types,
   ../ledger/ledger,
-  ./block_store
+  ./chain_db
 
 from ./block_validation import header, signature, uncleHeaders
 from ./uncle_validation import uncleWindowStart
@@ -42,9 +42,9 @@ func cmpUncleCandidate(a, b: UncleCandidate): int =
     return cSlot
   cmpMem(unsafeAddr a.id[0], unsafeAddr b.id[0], sizeof(BlockId))
 
-func collectWindowAncestors(
+proc collectWindowAncestors(
     consensus: ConsensusState,
-    blockStore: BlockStore,
+    db: ChainDb,
     ledger: Ledger[BlockId],
     parentBlock: BlockId,
     windowStart: SlotNumber,
@@ -65,7 +65,7 @@ func collectWindowAncestors(
     if curSlot < windowStart:
       break
     occupied.incl(curSlot)
-    let ancBlk = blockStore.getBlock(curId).valueOr:
+    let ancBlk = db.getBlock(curId).valueOr:
       break
     for u in ancBlk.uncleHeaders.asSeq:
       occupied.incl(u.header.slot)
@@ -74,9 +74,9 @@ func collectWindowAncestors(
       break
   (ancestors, occupied)
 
-func collectUncleCandidates(
+proc collectUncleCandidates(
     consensus: ConsensusState,
-    blockStore: BlockStore,
+    db: ChainDb,
     ancestors: openArray[AncestorInfo],
     occupied: HashSet[SlotNumber],
     currentSlot: SlotNumber,
@@ -88,7 +88,7 @@ func collectUncleCandidates(
     for child in consensus.unfinalizedChildrenOf(anc.id):
       if child.slot >= currentSlot or child.slot in occupied:
         continue
-      let uBlk = blockStore.getBlock(child.id).valueOr:
+      let uBlk = db.getBlock(child.id).valueOr:
         continue
       candidates.add(UncleCandidate(
         parentSlot: anc.slot,
@@ -98,9 +98,9 @@ func collectUncleCandidates(
       ))
   candidates
 
-func selectUncles*(
+proc selectUncles*(
     consensus: ConsensusState,
-    blockStore: BlockStore,
+    db: ChainDb,
     ledger: Ledger[BlockId],
     parentBlock: BlockId,
     currentSlot: SlotNumber,
@@ -110,10 +110,10 @@ func selectUncles*(
   ## Spec: [Cryptarchia Protocol v1.2.5, Uncle Selection](https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/cryptarchia-v1-protocol.md#uncle-selection)
   var
     (ancestors, occupied) = collectWindowAncestors(
-      consensus, blockStore, ledger, parentBlock,
+      consensus, db, ledger, parentBlock,
       uncleWindowStart(currentSlot, ledger.config))
     candidates = collectUncleCandidates(
-      consensus, blockStore, ancestors, occupied, currentSlot)
+      consensus, db, ancestors, occupied, currentSlot)
   if candidates.len == 0:
     return @[]
 

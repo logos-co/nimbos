@@ -14,8 +14,8 @@ import
   stew/io2,
   ../../logos_chain/core/mantle/tx_hashing,
   ../../logos_chain/chain/chain,
-  ../../logos_chain/db/kvstore,
   ../../logos_chain/deployment/deployment_settings,
+  ../db/mem_kvstore,
   ../testutil
 
 const

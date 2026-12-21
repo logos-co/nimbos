@@ -21,8 +21,8 @@ import
   stew/[byteutils, io2],
   stint,
   ../testutil,
+  ../db/mem_kvstore,
   ../../logos_chain/chain/chain,
-  ../../logos_chain/db/kvstore,
   ../../logos_chain/deployment/deployment_settings,
   ../../logos_chain/ledger/poq_verifier,
   ../deployment_test_helpers
@@ -147,7 +147,7 @@ suite "chain/epoch wiring (devnet deployment settings)":
 
   # Fails when the slot before genesis wraps to a large slot.
   test "the wallclock slot counts from genesis, and is 0 before genesis":
-    var chain = Chain.init(ds, mockVerifyLeaderProof).expect("chain init")
+    var chain = Chain.init(memKvStore(), ds, mockVerifyLeaderProof).expect("chain init")
     let genesis = ds.eras.start_time_of_era(0)
     chain.wallclock = proc(): WallclockSeconds = genesis + 10
     check chain.currentWallclockSlot() == 10

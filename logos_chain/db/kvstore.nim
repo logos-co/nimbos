@@ -6,24 +6,23 @@
 # at your option, this file may not be copied, modified, or distributed except according to those terms.
 
 ## Byte-level key-value store with atomic write batches.
-## A key has one byte or more. A store is used from one thread.
+## A key has one byte or more. A value has one byte or more. A store is used
+## from one thread.
 
 {.push raises: [], gcsafe.}
 
-import
-  std/tables,
-  results
+import results
 
 type
   KvResult*[T] = Result[T, string]
 
-  WriteOpKind {.pure.} = enum
+  WriteOpKind* {.pure.} = enum
     Put
     Del
 
-  WriteOp = object
-    kind: WriteOpKind
-    key, value: seq[byte]
+  WriteOp* = object
+    kind*: WriteOpKind
+    key*, value*: seq[byte]
 
   WriteBatch* = object
     ops: seq[WriteOp]
@@ -31,7 +30,9 @@ type
   GetProc = proc(
     db: RootRef, key: openArray[byte]): KvResult[Opt[seq[byte]]] {.
     nimcall, gcsafe, raises: [].}
-  WriteProc = proc(db: RootRef, batch: var WriteBatch): KvResult[void] {.
+  WriteProc = proc(db: RootRef, batch: WriteBatch): KvResult[void] {.
+    nimcall, gcsafe, raises: [].}
+  CloseProc = proc(db: RootRef): KvResult[void] {.
     nimcall, gcsafe, raises: [].}
 
   # A table of proc pointers. A new backend changes no caller.
@@ -40,9 +41,13 @@ type
     obj: RootRef
     getProc: GetProc
     writeProc: WriteProc
+    closeProc: CloseProc
 
-  MemKvStore = ref object of RootObj
-    records: Table[seq[byte], seq[byte]]
+func init*(
+    T: type KvStore, obj: RootRef, getProc: GetProc, writeProc: WriteProc,
+    closeProc: CloseProc): T =
+  ## A store over the procs of one backend.
+  T(obj: obj, getProc: getProc, writeProc: writeProc, closeProc: closeProc)
 
 func put*(batch: var WriteBatch, key: openArray[byte], value: sink seq[byte]) =
   ## Adds a write of `value` at `key`. The write replaces a present value.
@@ -52,33 +57,23 @@ func del*(batch: var WriteBatch, key: openArray[byte]) =
   ## Adds a delete of `key`. The delete of an absent key is not an error.
   batch.ops.add WriteOp(kind: WriteOpKind.Del, key: @key)
 
+iterator ops*(batch: WriteBatch): lent WriteOp =
+  ## The operations of `batch`, in order.
+  for op in batch.ops:
+    yield op
+
 proc get*(db: KvStore, key: openArray[byte]): KvResult[Opt[seq[byte]]] =
   ## Value at `key`, or `none` when the key is absent.
   db.getProc(db.obj, key)
 
 proc write*(db: KvStore, batch: var WriteBatch): KvResult[void] =
   ## Applies all operations in order, or none. The call consumes the batch.
-  db.writeProc(db.obj, batch)
-
-proc memGet(
-    db: RootRef, key: openArray[byte]): KvResult[Opt[seq[byte]]] {.nimcall.} =
-  MemKvStore(db).records.withValue(@key, value):
-    return ok(Opt.some(value[]))
-  ok(Opt.none(seq[byte]))
-
-proc memWrite(db: RootRef, batch: var WriteBatch): KvResult[void] {.nimcall.} =
-  let mem = MemKvStore(db)
-  for op in batch.ops.mitems:
-    case op.kind
-    of WriteOpKind.Put:
-      mem.records[move(op.key)] = move(op.value)
-    of WriteOpKind.Del:
-      mem.records.del(op.key)
+  let res = db.writeProc(db.obj, batch)
   batch.ops.setLen(0)
-  ok()
+  res
 
-func memKvStore*(): KvStore =
-  ## A store in memory. Its operations cannot fail.
-  KvStore(obj: MemKvStore(), getProc: memGet, writeProc: memWrite)
+proc close*(db: KvStore): KvResult[void] =
+  ## Releases the resources of the backend. The store is not usable after it.
+  db.closeProc(db.obj)
 
 {.pop.}
