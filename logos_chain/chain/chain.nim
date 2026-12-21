@@ -201,15 +201,15 @@ proc removeBranchTxs(
 ) =
   var curr = fromId
   while not curr.isZero and curr != toId:
-    let
-      # The new block is not in the store until the batch of its apply commits.
-      stored =
-        if curr == newId: Opt.some(newBlk)
-        else: chain.db.getBlock(curr)
-      b = stored.valueOr:
-        warn "Missing block during reorg transaction removal",
-          missingBlockId = curr, toId = toId
-        break
+    # The new block is not in the store until the batch of its apply commits.
+    let b =
+      if curr == newId:
+        newBlk
+      else:
+        chain.db.getBlock(curr).valueOr:
+          warn "Missing block during reorg transaction removal",
+            missingBlockId = curr, toId = toId
+          break
     chain.mempool.pruneTxs(b.txs)
     curr = header(b).parentBlock
 
@@ -423,7 +423,7 @@ proc applyValidBlock(
   # batch. The reorg walks read the old branch before the batch commits.
   var w: ChainWrite
   chain.handleTipChange(oldTip, newTip, validBlk, id, w)
-  w.putBlock(id, encodeStoredBlock(validBlk))
+  w.putBlock(id, validBlk)
   chain.db.commit(w)
   chain.mempool.pruneExpiredTxs(curSlot)
   ok()

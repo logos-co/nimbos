@@ -169,8 +169,7 @@ proc validateMantleTxStateless*(
 
 func validTxFromStore*(htx: HashedSignedMantleTx): ValidSignedMantleTx =
   ## Wraps a transaction that this node validated before it stored it.
-  # The only caller is `decodeStoredBlock`. Bytes from the network must go
-  # through `validateMantleTxStateless`.
+  # Bytes from the network must go through `validateMantleTxStateless`.
   ValidSignedMantleTx(htx: htx)
 
 func validateGenesisTxStateless*(

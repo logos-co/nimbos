@@ -44,7 +44,7 @@ suite "chain/genesis":
       ds = devnetDeploymentSettings
       gstate = ds.cryptarchia.genesisState
       genesisTx = gstate.validGenesisTx
-      testChain = Chain.init(MemKvStore.init().kvStore, ds).valueOr:
+      testChain = Chain.init(memKvStore(), ds).valueOr:
         fail "Chain.init: " & $error
       gb = testChain.genesisBlock
 

@@ -31,7 +31,7 @@ type
   GetProc = proc(
     db: RootRef, key: openArray[byte]): KvResult[Opt[seq[byte]]] {.
     nimcall, gcsafe, raises: [].}
-  WriteProc = proc(db: RootRef, batch: WriteBatch): KvResult[void] {.
+  WriteProc = proc(db: RootRef, batch: var WriteBatch): KvResult[void] {.
     nimcall, gcsafe, raises: [].}
 
   # A table of proc pointers. A new backend changes no caller.
@@ -41,8 +41,7 @@ type
     getProc: GetProc
     writeProc: WriteProc
 
-  MemKvStore* = ref object of RootObj
-    ## A store in memory. Its operations cannot fail.
+  MemKvStore = ref object of RootObj
     records: Table[seq[byte], seq[byte]]
 
 func put*(batch: var WriteBatch, key: openArray[byte], value: sink seq[byte]) =
@@ -57,8 +56,8 @@ proc get*(db: KvStore, key: openArray[byte]): KvResult[Opt[seq[byte]]] =
   ## Value at `key`, or `none` when the key is absent.
   db.getProc(db.obj, key)
 
-proc write*(db: KvStore, batch: WriteBatch): KvResult[void] =
-  ## Applies all operations in order, or none. A later `get` sees the batch.
+proc write*(db: KvStore, batch: var WriteBatch): KvResult[void] =
+  ## Applies all operations in order, or none. The call consumes the batch.
   db.writeProc(db.obj, batch)
 
 proc memGet(
@@ -67,21 +66,19 @@ proc memGet(
     return ok(Opt.some(value[]))
   ok(Opt.none(seq[byte]))
 
-proc memWrite(db: RootRef, batch: WriteBatch): KvResult[void] {.nimcall.} =
+proc memWrite(db: RootRef, batch: var WriteBatch): KvResult[void] {.nimcall.} =
   let mem = MemKvStore(db)
-  for op in batch.ops:
+  for op in batch.ops.mitems:
     case op.kind
     of WriteOpKind.Put:
-      mem.records[op.key] = op.value
+      mem.records[move(op.key)] = move(op.value)
     of WriteOpKind.Del:
       mem.records.del(op.key)
+  batch.ops.setLen(0)
   ok()
 
-func init*(T: type MemKvStore): T =
-  T()
-
-func kvStore*(db: MemKvStore): KvStore =
-  ## `KvStore` interface of `db`.
-  KvStore(obj: db, getProc: memGet, writeProc: memWrite)
+func memKvStore*(): KvStore =
+  ## A store in memory. Its operations cannot fail.
+  KvStore(obj: MemKvStore(), getProc: memGet, writeProc: memWrite)
 
 {.pop.}

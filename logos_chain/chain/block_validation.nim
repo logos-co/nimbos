@@ -340,7 +340,7 @@ proc encode*(
     encode(stream, vtx.hashed, config)
 
 proc encodeStoredBlock*(blk: ValidBlock): seq[byte] =
-  ## Bytes of `blk` for the block store. Equal to the sync wire bytes.
+  ## Bytes of `blk` for the block store.
   try:
     encode(blk, BlockWireConfig)
   except BincodeError:
@@ -350,8 +350,7 @@ proc encodeStoredBlock*(blk: ValidBlock): seq[byte] =
 
 func decodeStoredBlock*(bytes: openArray[byte]): Opt[ValidBlock] =
   ## Reads a block that this node validated before it stored it.
-  # The only caller is `chain/chain_db.nim`. No validation runs here, so
-  # bytes from the network must not come to this func.
+  # No validation runs here. Bytes from the network must not come to this func.
   let blk =
     try:
       decode(bytes, Block, BlockWireConfig)
