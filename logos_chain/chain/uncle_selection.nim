@@ -6,7 +6,7 @@
 # at your option, this file may not be copied, modified, or distributed except according to those terms.
 
 ## Uncle header selection for Bedrock block proposals.
-## Spec: [Cryptarchia Protocol v1.2.5, Uncle Selection](https://github.com/logos-co/logos-lips/blob/663ae35d59d834784dd086cc5f14ec35e8dbecf5/docs/blockchain/raw/cryptarchia-v1-protocol.md#uncle-selection)
+## Spec: [Cryptarchia Protocol v1.2.5, Uncle Selection](https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/cryptarchia-v1-protocol.md#uncle-selection)
 
 {.push raises: [], gcsafe.}
 
@@ -32,7 +32,7 @@ type
     signed: SignedHeader
 
 func cmpUncleCandidate(a, b: UncleCandidate): int =
-  ## Spec: [Cryptarchia Protocol v1.2.5, Uncle Selection](https://github.com/logos-co/logos-lips/blob/663ae35d59d834784dd086cc5f14ec35e8dbecf5/docs/blockchain/raw/cryptarchia-v1-protocol.md#uncle-selection):
+  ## Spec: [Cryptarchia Protocol v1.2.5, Uncle Selection](https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/cryptarchia-v1-protocol.md#uncle-selection):
   ## `ordered = sorted(uncle_candidates(B), key=lambda U: (sl_parent(U), sl_U, block_id(U)))`
   let cParent = cmp(a.parentSlot, b.parentSlot)
   if cParent != 0:
@@ -107,7 +107,7 @@ func selectUncles*(
 ): seq[SignedHeader] =
   ## Selects up to `MaxUncles` valid fork headers for a block at `currentSlot`
   ## extending `parentBlock`, ordered by `(sl_parent(U), sl_U, block_id(U))`.
-  ## Spec: [Cryptarchia Protocol v1.2.5, Uncle Selection](https://github.com/logos-co/logos-lips/blob/663ae35d59d834784dd086cc5f14ec35e8dbecf5/docs/blockchain/raw/cryptarchia-v1-protocol.md#uncle-selection)
+  ## Spec: [Cryptarchia Protocol v1.2.5, Uncle Selection](https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/cryptarchia-v1-protocol.md#uncle-selection)
   var
     (ancestors, occupied) = collectWindowAncestors(
       consensus, blockStore, ledger, parentBlock,
@@ -123,9 +123,8 @@ func selectUncles*(
   for cand in candidates:
     if selected.len == MaxUncles:
       break
-    if cand.uncleSlot in occupied:
+    if occupied.containsOrIncl(cand.uncleSlot):
       continue
-    occupied.incl(cand.uncleSlot)
     selected.add(cand.signed)
   selected
 

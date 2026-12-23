@@ -420,6 +420,7 @@ func computeBlockRewards(
     leaderReward = leaderShare.checkedAdd(totalFeeTip).valueOr:
       return err(GasOverflow)
   if s.sdp.blendRewards.epochIncome.checkedAdd(blendReward).isNone or
+      s.cryptarchiaLedger.leader.pendingReward.checkedAdd(leaderReward).isNone or
       s.pow.pendingRefill.checkedAdd(powRefill).isNone:
     return err(BalanceOutOfRange)
   ok(BlockRewardSplit(
@@ -447,7 +448,7 @@ func creditBlockRewards*(
   s.feeWindow.update(s.blockNumber, rewards.pooledFees)
   s.sdp.blendRewards = ?s.sdp.blendRewards.addIncome(rewards.blendReward)
   s.cryptarchiaLedger.leader =
-    s.cryptarchiaLedger.leader.addPendingRewards(rewards.leaderReward)
+    ?s.cryptarchiaLedger.leader.addPendingRewards(rewards.leaderReward)
   s.pow = ?s.pow.addPendingRefill(rewards.powRefill)
   ok(s)
 

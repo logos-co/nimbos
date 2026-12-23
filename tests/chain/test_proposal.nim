@@ -302,8 +302,8 @@ suite "chain/proposal":
           declarationId: declarationId(decl), nonce: nonce(0, 1))),
       ]))
     check:
-      chain.mempool.add(tx, SlotNumber(1)) == true
-      chain.mempool.add(zkOpsTx, SlotNumber(1)) == true
+      chain.mempool.add(tx, SlotNumber(1))
+      chain.mempool.add(zkOpsTx, SlotNumber(1))
 
     var pol = default(ProofOfLeadership)
     pol.leaderKey = testTxKeyPair.pubkey
@@ -391,9 +391,10 @@ suite "chain/proposal":
       chain.tryApplyProposalBlock(admitted).isOk
       chain.consensus.canonicalTip.id == blockId(proposal.header)
 
-    # Unknown parent or currentSlot <= parentSlot returns explicit ProposalError
+    # Unknown parent, pruned ledger state, or currentSlot <= parentSlot returns explicit ProposalError
     var unknownParent: BlockId
     unknownParent[0] = 0xfe
+    chain.ledger.pruneStateAt(blockId(b1.header))
     check:
       chain.mempool.constructProposal(
         consensus = chain.consensus,
@@ -404,6 +405,15 @@ suite "chain/proposal":
         proofOfLeadership = pol,
         leaderSecKey = testTxKeyPair.seckey,
       ).error == ProposalError.UnknownParent
+      chain.mempool.constructProposal(
+        consensus = chain.consensus,
+        blockStore = chain.blockStore,
+        ledger = chain.ledger,
+        currentSlot = SlotNumber(11),
+        parentBlock = blockId(b1.header),
+        proofOfLeadership = pol,
+        leaderSecKey = testTxKeyPair.seckey,
+      ).error == ProposalError.MissingLedgerState
       chain.mempool.constructProposal(
         consensus = chain.consensus,
         blockStore = chain.blockStore,
@@ -437,29 +447,46 @@ suite "chain/proposal":
       uLow = mkUtxo(value = 100, pkSeed = 1, opIdSeed = 10)
       uMid = mkUtxo(value = 200, pkSeed = 2, opIdSeed = 11)
       uHigh = mkUtxo(value = 600, pkSeed = 3, opIdSeed = 12)
-      uParent = mkUtxo(value = 500, pkSeed = 4, opIdSeed = 13)
-      uChan = mkUtxo(value = 400, pkSeed = 5, opIdSeed = 14)
+      uParent = mkUtxo(value = 650, pkSeed = 4, opIdSeed = 13)
+      uDepFee = mkUtxo(value = 400, pkSeed = 5, opIdSeed = 14)
       voucher = block:
         var v: RewardVoucher
         v[0] = 1
         v
       # One committed voucher and a 400 pool: the claim mints a 400 note.
       leader = LeaderState.init().recordBlockLeader(voucher)
-        .addPendingRewards(400).addEpochVouchers().get
+        .addPendingRewards(400).get.addEpochVouchers().get
     var state = testGenesisLedgerState()
     state.feeMarket.executionBaseFee = 0
     state.feeMarket.storageGasPrice = 0
     state.cryptarchiaLedger = state.cryptarchiaLedger.insertMintedUtxos(
-      [uLow, uMid, uHigh, uParent, uChan])
+      [uLow, uMid, uHigh, uParent, uDepFee])
     state.mantleLedger = seedMantle(
-      cid, [testTxKeyPair.pubkey], owned = [uChan], transferThreshold = 1)
+      cid, [testTxKeyPair.pubkey], transferThreshold = 1)
     state.cryptarchiaLedger.leader = leader
 
     let
       pk = mkZkPubKey(9)
-      # ChannelWithdraw (tip 0) releases uChan, unlocking txSpendChan (tip 250)
+      (txLow, _) = mkTrivialSignedTransfer([uLow.id], [Note(value: 90, zkPublicKey: pk)])
+      (txParent, parentOuts) = mkTrivialSignedTransfer([uParent.id], [Note(value: 600, zkPublicKey: pk)])
+      (txChild, childOuts) = mkTrivialSignedTransfer([parentOuts[0]], [Note(value: 300, zkPublicKey: pk)])
+      (txMid, _) = mkTrivialSignedTransfer([uMid.id], [Note(value: 100, zkPublicKey: pk)])
+      (txHigh, _) = mkTrivialSignedTransfer([uHigh.id], [Note(value: 100, zkPublicKey: pk)])
+      # ChannelDeposit (tip 280) deposits childOuts[0] -> defers behind txChild,
+      # then wakes txWithdraw (tip 0), which releases depositedNote to wake txSpendChan (tip 250)
+      depPayload = ChannelDepositPayload(
+        channel: cid, inputs: Inputs(noteIds: @[childOuts[0]]), metadata: @[])
+      depositedNote = Utxo(
+        opId: opId(depPayload).get, outputIndex: 0,
+        note: Note(value: 300, zkPublicKey: pk))
+      txDeposit = mkValidTx(unhashedTx([
+        createChannelDepositOp(depPayload),
+        createTransferOp(TransferPayload(
+          inputs: Inputs(noteIds: @[uDepFee.id]),
+          outputs: Outputs(notes: @[Note(value: 120, zkPublicKey: pk)]))),
+      ]).signedTx)
       withdrawMtx = MantleTx(ops: @[createChannelWithdrawOp(ChannelWithdrawPayload(
-        channel: cid, inputs: Inputs(noteIds: @[uChan.id])))])
+        channel: cid, inputs: Inputs(noteIds: @[depositedNote.id])))])
       withdrawHash = mantleTxHash(withdrawMtx).get
       withdrawProof = ChannelMultiSigProof(
         signatures: @[sign(testTxKeyPair.seckey, withdrawHash)],
@@ -472,14 +499,7 @@ suite "chain/proposal":
             kind: opfChannelWithdraw, channelWithdrawOpProof: withdrawProof)]),
         withdrawHash))
       (txSpendChan, _) = mkTrivialSignedTransfer(
-        [uChan.id], [Note(value: 150, zkPublicKey: pk)])
-      # Arrival order: low (tip 10), parent (tip 50 -> creates 450), child (spends 450 -> tip 300),
-      # withdraw (tip 0 -> releases uChan), spendChan (spends uChan -> tip 250), mid (tip 100), high (tip 500)
-      (txLow, _) = mkTrivialSignedTransfer([uLow.id], [Note(value: 90, zkPublicKey: pk)])
-      (txParent, parentOuts) = mkTrivialSignedTransfer([uParent.id], [Note(value: 450, zkPublicKey: pk)])
-      (txChild, _) = mkTrivialSignedTransfer([parentOuts[0]], [Note(value: 150, zkPublicKey: pk)])
-      (txMid, _) = mkTrivialSignedTransfer([uMid.id], [Note(value: 100, zkPublicKey: pk)])
-      (txHigh, _) = mkTrivialSignedTransfer([uHigh.id], [Note(value: 100, zkPublicKey: pk)])
+        [depositedNote.id], [Note(value: 50, zkPublicKey: pk)])
       # LeaderClaim (tip 0) mints the reward note, unlocking txSpendReward (tip 300)
       claim = LeaderClaimPayload(
         rewardsRoot: root(leader.voucherTree), voucherNullifier: fe(7), publicKey: pk)
@@ -493,24 +513,25 @@ suite "chain/proposal":
         [rewardNote.id], [Note(value: 100, zkPublicKey: pk)])
 
     var m = Mempool.init()
-    for tx in [txLow, txParent, txChild, txWithdraw, txSpendChan, txMid, txHigh, txClaim, txSpendReward]:
+    for tx in [txDeposit, txLow, txParent, txChild, txWithdraw, txSpendChan, txMid, txHigh, txClaim, txSpendReward]:
       check m.add(tx, SlotNumber(1))
 
     # Expected order:
     # 1. txHigh (tip 500)
     # 2. txMid (tip 100)
     # 3. txParent (tip 50) -> unlocks txChild (tip 300)
-    # 4. txChild (tip 300 > txLow's 10)
-    # 5. txLow (tip 10)
-    # 6. txWithdraw (tip 0) -> releases uChan, unlocking txSpendChan (tip 250)
-    # 7. txSpendChan (tip 250)
-    # 8. txClaim (tip 0, after txWithdraw by arrival) -> mints 400, unlocking txSpendReward (tip 300)
-    # 9. txSpendReward (tip 300)
+    # 4. txChild (tip 300) -> unlocks txDeposit (tip 280)
+    # 5. txDeposit (tip 280) -> mints depositedNote, waking txWithdraw (tip 0) while txSpendChan stays deferred
+    # 6. txLow (tip 10)
+    # 7. txWithdraw (tip 0, before txClaim by arrival) -> releases depositedNote, waking txSpendChan (tip 250)
+    # 8. txSpendChan (tip 250)
+    # 9. txClaim (tip 0) -> mints 400, unlocking txSpendReward (tip 300)
+    # 10. txSpendReward (tip 300)
     let refs = m.selectProposalReferences(
       state, testLedgerConfig, SlotNumber(10),
       verifyPoq = acceptAllPoq, verifyZk = acceptAllZkSig).get
     check refs == @[
-      txHigh.hash, txMid.hash, txParent.hash, txChild.hash,
+      txHigh.hash, txMid.hash, txParent.hash, txChild.hash, txDeposit.hash,
       txLow.hash, txWithdraw.hash, txSpendChan.hash,
       txClaim.hash, txSpendReward.hash,
     ]
@@ -548,17 +569,27 @@ suite "chain/proposal":
     for tx in [txSingleOverflow, txRewardOverflow, txHalf1, txHalf2]:
       check m.add(tx, SlotNumber(1))
 
-    let refs = m.selectProposalReferences(
-      state, testLedgerConfig, SlotNumber(10),
-      verifyPoq = acceptAllPoq, verifyZk = acceptAllZkSig).get
+    let
+      refs = m.selectProposalReferences(
+        state, testLedgerConfig, SlotNumber(10),
+        verifyPoq = acceptAllPoq, verifyZk = acceptAllZkSig).get
+      afterBlock1 = state.tryApplyTxns(
+        [txHalf1], SlotNumber(10), default(BlockId),
+        testLedgerConfig, acceptAllPoq, acceptAllZkSig).get
+    m.remove(txHalf1.hash, moveToGrace = true)
     check:
       refs == @[txHalf1.hash]
       state.tryApplyTxns(
         [txRewardOverflow], SlotNumber(10), default(BlockId),
         testLedgerConfig, acceptAllPoq, acceptAllZkSig).error ==
         LedgerError.GasOverflow
-      state.tryApplyTxns(
-        [txHalf1], SlotNumber(10), default(BlockId),
-        testLedgerConfig, acceptAllPoq, acceptAllZkSig).isOk
+      # Block 2 in the same epoch: txHalf2's tip overflows pendingReward accumulated by Block 1
+      m.selectProposalReferences(
+        afterBlock1, testLedgerConfig, SlotNumber(11),
+        verifyPoq = acceptAllPoq, verifyZk = acceptAllZkSig).get.len == 0
+      afterBlock1.tryApplyTxns(
+        [txHalf2], SlotNumber(11), default(BlockId),
+        testLedgerConfig, acceptAllPoq, acceptAllZkSig).error ==
+        LedgerError.BalanceOutOfRange
 
 {.pop.}

@@ -148,7 +148,7 @@ suite "applyChannelDeposit — consume and re-create (no verify)":
       cid = mkChannelId(8)
       input = mkUtxo(value = 100, pkSeed = 1)
       leader = LeaderState.init().recordBlockLeader(default(RewardVoucher))
-        .addPendingRewards(42).addEpochVouchers().get
+        .addPendingRewards(42).get.addEpochVouchers().get
       cs = CryptarchiaState(
         utxos: UtxoStore.init().insert(input.id, input).store, leader: leader,
       )

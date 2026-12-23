@@ -31,15 +31,16 @@ suite "ledger/block_builder":
       uChan = mkUtxo(value = 300, pkSeed = 2, opIdSeed = 2)
       uLocked = mkUtxo(value = 400, pkSeed = 3, opIdSeed = 3)
       uMissing = mkUtxo(value = 100, pkSeed = 4, opIdSeed = 4)
+      uDepIn = mkUtxo(value = 300, pkSeed = 5, opIdSeed = 5)
       voucher = block:
         var v: RewardVoucher
         v[0] = 1
         v
       leader = LeaderState.init().recordBlockLeader(voucher)
-        .addPendingRewards(250).addEpochVouchers().get
+        .addPendingRewards(250).get.addEpochVouchers().get
     var state = testGenesisLedgerState()
     state.cryptarchiaLedger = state.cryptarchiaLedger.insertMintedUtxos(
-      [uReady, uChan, uLocked])
+      [uReady, uChan, uLocked, uDepIn])
     state.cryptarchiaLedger.leader = leader
     state.mantleLedger = seedMantle(
       cid, [testTxKeyPair.pubkey], owned = [uChan], transferThreshold = 1)
@@ -106,9 +107,13 @@ suite "ledger/block_builder":
         createTransferOp(step1),
         createTransferOp(step2),
       ]))
+      depOp = ChannelDepositPayload(
+        channel: cid, inputs: Inputs(noteIds: @[uDepIn.id]), metadata: @[])
+      nDeposited = Utxo(
+        opId: opId(depOp).get, outputIndex: 0, note: uDepIn.note)
       ctOp = ChannelTransferPayload(
         channel: cid,
-        inputs: Inputs(noteIds: @[uChan.id]),
+        inputs: Inputs(noteIds: @[nDeposited.id]),
         outputs: Outputs(notes: @[
           Note(value: 180, zkPublicKey: pk),
           Note(value: 120, zkPublicKey: mkZkPubKey(10)),
@@ -120,6 +125,7 @@ suite "ledger/block_builder":
       nKept = Utxo(
         opId: ctOpId, outputIndex: 1, note: Note(value: 120, zkPublicKey: mkZkPubKey(10)))
       settleMtx = MantleTx(ops: @[
+        createChannelDepositOp(depOp),
         createChannelTransferOp(ctOp),
         createChannelWithdrawOp(ChannelWithdrawPayload(
           channel: cid, inputs: Inputs(noteIds: @[nWithdrawn.id]))),
@@ -136,6 +142,7 @@ suite "ledger/block_builder":
         SignedMantleTx(
           tx: settleMtx,
           opProofs: @[
+            OpProof(kind: opfChannelDeposit, channelDepositProof: default(ZkSigProof)),
             OpProof(kind: opfChannelTransfer, channelTransferOpProof: settleSig),
             OpProof(kind: opfChannelWithdraw, channelWithdrawOpProof: settleSig),
             OpProof(kind: opfTransfer, transferProof: default(ZkSigProof)),
@@ -189,9 +196,12 @@ suite "ledger/block_builder":
       builder.previewTip(txWithdrawMissing, totalCost = 0).kind == TxPreviewKind.MissingNote
       builder.previewTip(txWithdrawMissing, totalCost = 0).missingNote == uMissing.id
       builder.previewTip(txUnbalancedCt, totalCost = 0).kind == TxPreviewKind.Unpayable
-      nKept.id in builder.tryInclude(
-        txSettle, execGas = 100, storageGas = 50, totalCost = 15,
-        verifyPoq = acceptAllPoq, verifyZk = acceptAllZkSig).get
+    let settleUnlocked = builder.tryInclude(
+      txSettle, execGas = 100, storageGas = 50, totalCost = 15,
+      verifyPoq = acceptAllPoq, verifyZk = acceptAllZkSig).get
+    check:
+      nDeposited.id in settleUnlocked
+      nKept.id in settleUnlocked
 
   test "tryInclude commits accumulators and returns unlocked notes, or rolls back on error":
     let
@@ -232,7 +242,6 @@ suite "ledger/block_builder":
       verifyZk = acceptAllZkSig,
     )
     check:
-      failRes.isErr
       failRes.error == LedgerError.TooMuchExecutionGas
       # Rollback preserved previous accumulators and state.
       builder.totals.executionGas == 100'u64

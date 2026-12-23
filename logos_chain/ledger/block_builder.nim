@@ -29,10 +29,10 @@ type
       discard
 
   BlockTxBuilder* = object
-    state*: LedgerState
-    cfg*: LedgerConfig
-    slot*: SlotNumber
-    totals*: BlockTxTotals
+    state: LedgerState
+    cfg: LedgerConfig
+    slot: SlotNumber
+    totals: BlockTxTotals
 
 const unpayable = TxPreview(kind: TxPreviewKind.Unpayable)
 
@@ -41,8 +41,53 @@ func initBlockTxBuilder*(
 ): BlockTxBuilder =
   BlockTxBuilder(state: state, cfg: cfg, slot: slot)
 
-func put(utxos: var UtxoMap, u: Utxo) =
-  utxos = utxos.insert(u.id, (utxo: u, leafIndex: 0))
+func state*(b: BlockTxBuilder): lent LedgerState {.inline.} = b.state
+func totals*(b: BlockTxBuilder): lent BlockTxTotals {.inline.} = b.totals
+
+func put(utxos: var UtxoMap, u: Utxo): NoteId {.discardable.} =
+  let uid = u.id
+  utxos = utxos.insert(uid, (utxo: u, leafIndex: 0))
+  uid
+
+func takeRegularInput(
+    utxos: var UtxoMap,
+    serviceNotes: ServiceNotes,
+    channelNotes: ChannelNotes,
+    inputId: NoteId,
+): Result[Note, TxPreview] =
+  if inputId in serviceNotes:
+    return err(unpayable)
+  if channelNotes.isChannelNote(inputId):
+    return err(TxPreview(kind: TxPreviewKind.MissingNote, missingNote: inputId))
+  let entry = utxos.get(inputId).valueOr:
+    return err(TxPreview(kind: TxPreviewKind.MissingNote, missingNote: inputId))
+  utxos = utxos.remove(inputId)
+  ok(entry.utxo.note)
+
+func putChannelNote(
+    utxos: var UtxoMap,
+    channelNotes: var ChannelNotes,
+    channel: ChannelId,
+    u: Utxo,
+): Result[void, TxPreview] =
+  channelNotes = channelNotes.registerChannelNote(utxos.put(u), channel).valueOr:
+    return err(unpayable)
+  ok()
+
+func previewChannelDeposit(
+    utxos: var UtxoMap,
+    serviceNotes: ServiceNotes,
+    channelNotes: var ChannelNotes,
+    cd: ChannelDepositPayload,
+): Result[void, TxPreview] =
+  let cdOpId = opId(cd).valueOr:
+    return err(unpayable)
+  for i, inputId in cd.inputs.noteIds:
+    let note = ?takeRegularInput(utxos, serviceNotes, channelNotes, inputId)
+    ?putChannelNote(
+      utxos, channelNotes, cd.channel,
+      Utxo(opId: cdOpId, outputIndex: uint64(i), note: note))
+  ok()
 
 func previewChannelWithdraw(
     utxos: UtxoMap,
@@ -79,12 +124,9 @@ func previewChannelTransfer(
     let ctOpId = opId(ct).valueOr:
       return err(unpayable)
     for i, outNote in ct.outputs.notes:
-      let
-        u = Utxo(opId: ctOpId, outputIndex: uint64(i), note: outNote)
-        uid = u.id
-      utxos = utxos.insert(uid, (utxo: u, leafIndex: 0))
-      channelNotes = channelNotes.registerChannelNote(uid, ct.channel).valueOr:
-        return err(unpayable)
+      ?putChannelNote(
+        utxos, channelNotes, ct.channel,
+        Utxo(opId: ctOpId, outputIndex: uint64(i), note: outNote))
   ok()
 
 func previewTransfer(
@@ -96,14 +138,8 @@ func previewTransfer(
 ): Result[Balance, TxPreview] =
   var delta = Balance.zero
   for inputId in tr.inputs.noteIds:
-    if inputId in serviceNotes:
-      return err(unpayable)
-    if channelNotes.isChannelNote(inputId):
-      return err(TxPreview(kind: TxPreviewKind.MissingNote, missingNote: inputId))
-    let entry = utxos.get(inputId).valueOr:
-      return err(TxPreview(kind: TxPreviewKind.MissingNote, missingNote: inputId))
-    utxos = utxos.remove(inputId)
-    delta = delta.checkedAdd(entry.utxo.note.value.to(Balance)).valueOr:
+    let note = ?takeRegularInput(utxos, serviceNotes, channelNotes, inputId)
+    delta = delta.checkedAdd(note.value.to(Balance)).valueOr:
       return err(unpayable)
   for outNote in tr.outputs.notes:
     delta = delta.checkedSub(outNote.value.to(Balance)).valueOr:
@@ -129,6 +165,12 @@ func previewTip*(
   for i, op in tx.tx.ops:
     let hasMoreOps = i < tx.tx.ops.high
     case op.payload.kind
+    of ChannelDeposit:
+      previewChannelDeposit(
+        utxos, b.state.sdp.state.serviceNotes, channelNotes,
+        op.payload.channelDeposit,
+      ).isOkOr:
+        return error
     of ChannelWithdraw:
       previewChannelWithdraw(utxos, channelNotes, op.payload.channelWithdraw).isOkOr:
         return error
@@ -170,11 +212,10 @@ func previewTip*(
       return unpayable
   TxPreview(kind: TxPreviewKind.Ready, tip: tip)
 
-func unlockedNoteIds(
-    tx: ValidSignedMantleTx, preState: LeaderState, powEpochReward: Value
-): seq[NoteId] =
+func unlockedNoteIds(tx: ValidSignedMantleTx, pre: LedgerState): seq[NoteId] =
   var
-    leader = preState
+    utxos = pre.cryptarchiaLedger.latestUtxos.utxos
+    leader = pre.cryptarchiaLedger.leader
     ids: seq[NoteId]
   for op in tx.tx.ops:
     case op.payload.kind
@@ -183,24 +224,31 @@ func unlockedNoteIds(
       let trOpId = opId(tr).valueOr:
         continue
       for i, outNote in tr.outputs.notes:
-        ids.add(Utxo(opId: trOpId, outputIndex: uint64(i), note: outNote).id)
+        ids.add(utxos.put(Utxo(opId: trOpId, outputIndex: uint64(i), note: outNote)))
+    of ChannelDeposit:
+      template cd: untyped = op.payload.channelDeposit
+      let cdOpId = opId(cd).valueOr:
+        continue
+      for i, inputId in cd.inputs.noteIds:
+        let entry = utxos.get(inputId).valueOr:
+          continue
+        ids.add(utxos.put(Utxo(opId: cdOpId, outputIndex: uint64(i), note: entry.utxo.note)))
     of ChannelTransfer:
       template ct: untyped = op.payload.channelTransfer
       let ctOpId = opId(ct).valueOr:
         continue
       for i, outNote in ct.outputs.notes:
-        ids.add(Utxo(opId: ctOpId, outputIndex: uint64(i), note: outNote).id)
+        ids.add(utxos.put(Utxo(opId: ctOpId, outputIndex: uint64(i), note: outNote)))
     of LeaderClaim:
       template lc: untyped = op.payload.leaderClaim
       let (nextLeader, reward) = leader.tryRecordClaim(lc).valueOr:
         continue
       leader = nextLeader
-      ids.add(leaderClaimUtxo(lc, reward).id)
+      ids.add(utxos.put(leaderClaimUtxo(lc, reward)))
     of ChannelWithdraw:
-      for releasedId in op.payload.channelWithdraw.inputs.noteIds:
-        ids.add(releasedId)
+      ids.add(op.payload.channelWithdraw.inputs.noteIds)
     of ClaimPowReward:
-      ids.add(powClaimUtxo(op.payload.claimPowReward, powEpochReward).id)
+      ids.add(utxos.put(powClaimUtxo(op.payload.claimPowReward, pre.pow.epochReward)))
     else:
       discard
   ids
@@ -216,9 +264,6 @@ proc tryInclude*(
   ## Attempts to apply `tx` to the candidate block state, enforcing fee, gas,
   ## and block-reward bounds. Commits on success and returns newly created or
   ## released note IDs.
-  let
-    preState = b.state.cryptarchiaLedger.leader
-    powReward = b.state.pow.epochReward
   var
     candidate = b.state
     nextTotals = b.totals
@@ -227,8 +272,9 @@ proc tryInclude*(
     nextTotals, verifyPoq, verifyZk)
   ?checkBlockRewards(
     candidate, nextTotals.feeCollected, nextTotals.feeTip, b.cfg)
+  let unlocked = unlockedNoteIds(tx, b.state)
   b.state = move(candidate)
   b.totals = nextTotals
-  ok(unlockedNoteIds(tx, preState, powReward))
+  ok(unlocked)
 
 {.pop.}

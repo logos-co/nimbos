@@ -124,9 +124,9 @@ proc selectProposalReferences*(
     cfg: LedgerConfig,
     currentSlot: SlotNumber,
     verifyPoq: ProofOfQuotaVerifier,
+    verifyZk: ZkSigVerifier,
     maxTxs: int = MaxBlockTxs,
     maxBytes: int = MaxBlockSize,
-    verifyZk: ZkSigVerifier,
 ): Result[seq[Hash32], ProposalError] =
   ## Selects the hashes to reference, in block order, sorted by descending
   ## priority fee within the count, execution-gas, byte, and fee-sum bounds.
@@ -143,10 +143,10 @@ proc selectProposalReferences*(
     toEvict: seq[Hash32]
 
   while ready.len > 0 and refs.len < maxTxs:
-    let cand = ready.pop()
-
-    let nextExecutionGas = builder.totals.executionGas.checkedAdd(cand.execGas).valueOr:
-      continue
+    let
+      cand = ready.pop()
+      nextExecutionGas = builder.totals.executionGas.checkedAdd(cand.execGas).valueOr:
+        continue
     if cumulativeBytes + cand.txBytes > maxBytes or
         nextExecutionGas > MAX_EXECUTION_GAS_PER_BLOCK:
       inc consecutiveMisses
@@ -200,7 +200,7 @@ proc constructProposal*(
       return err(ProposalError.MissingLedgerState)
     hashes = ?m.selectProposalReferences(
       tipLedgerState, ledger.config, currentSlot, ledger.poqVerifier,
-      verifyZk = ledger.zkSigVerifier)
+      ledger.zkSigVerifier)
     uncles = selectUncles(consensus, blockStore, ledger, parentBlock, currentSlot)
     h = initHeader(
       bedrockVersion = ExpectedBedrockVersion,

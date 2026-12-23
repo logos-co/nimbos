@@ -6,7 +6,7 @@
 # at your option, this file may not be copied, modified, or distributed except according to those terms.
 
 ## Uncle validity rules, Cryptarchia "Block Header Validation" step 10.
-## Spec: https://github.com/logos-co/logos-lips/blob/fddc2c1911626f7b1949360b8924bb6c05252bff/docs/blockchain/raw/cryptarchia-v1-protocol.md#uncle-references
+## Spec: https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/cryptarchia-v1-protocol.md#uncle-references
 
 {.push raises: [], gcsafe.}
 
