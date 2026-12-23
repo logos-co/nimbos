@@ -89,7 +89,7 @@ suite "core/mantle/tx_validation — stateless invariants":
       inputs: Inputs(noteIds: @[u.id, u.id]),
     ))
     let r = validateMantleTxStateless(unhashedTx(op))
-    check r.error == StatelessLedgerError.DoubleSpend
+    check r.error == StatelessLedgerError.NoteConflict
 
   test "ChannelTransfer: rejects empty inputs":
     let op = createChannelTransferOp(ChannelTransferPayload(
@@ -432,6 +432,83 @@ suite "core/mantle/tx_validation — stateless invariants":
     ))
     let r = validateMantleTxStateless(unhashedTx([op1, op2]))
     check r.error == StatelessLedgerError.DoubleSpend
+
+  test "Multi-op transaction: enforces ChannelWithdraw and SdpDeclare intra-tx note ordering":
+    let
+      cid = mkChannelId(1)
+      u = mkUtxo(100, 1, opIdSeed = 21)
+      validLoc = MultiAddress.init("/ip4/127.0.0.1/tcp/1234").get
+      withdraw = createChannelWithdrawOp(ChannelWithdrawPayload(
+        channel: cid, inputs: Inputs(noteIds: @[u.id])))
+      transfer = createTransferOp(TransferPayload(
+        inputs: Inputs(noteIds: @[u.id]),
+        outputs: Outputs(notes: @[mkNote(90, 2)])))
+      deposit = createChannelDepositOp(ChannelDepositPayload(
+        channel: mkChannelId(2), inputs: Inputs(noteIds: @[u.id])))
+      chanTransfer = createChannelTransferOp(ChannelTransferPayload(
+        channel: cid,
+        inputs: Inputs(noteIds: @[u.id]),
+        outputs: Outputs(notes: @[mkNote(100, 2)])))
+      declare = createSdpDeclareOp(DeclarationMessage(
+        serviceType: ServiceType.bn,
+        locators: @[validLoc],
+        providerId: testKp.pubkey,
+        zkId: mkZkPubKey(1),
+        serviceNoteId: u.id,
+      ))
+      withdrawThenDeclareBody = MantleTx(ops: @[withdraw, declare])
+      withdrawThenDeclareHash = mantleTxHash(withdrawThenDeclareBody).get
+      withdrawThenDeclareTx = mkHashedSignedTx(
+        SignedMantleTx(
+          tx: withdrawThenDeclareBody,
+          opProofs: @[
+            OpProof(
+              kind: opfChannelWithdraw,
+              channelWithdrawOpProof: default(ChannelMultiSigProof)),
+            OpProof(
+              kind: opfSdpDeclare,
+              declarationProof: ZkAndEd25519SigsProof(
+                ed25519Sig: sign(testKp.seckey, withdrawThenDeclareHash),
+                zkSig: default(ZkSigProof))),
+          ],
+        ),
+        withdrawThenDeclareHash,
+      )
+    check:
+      # Valid: release channel ownership first, then spend or stake UTXO once
+      validateMantleTxStateless(unhashedTx([withdraw, transfer])).isOk
+      validateMantleTxStateless(unhashedTx([withdraw, deposit])).isOk
+      validateMantleTxStateless(withdrawThenDeclareTx).isOk
+      # Invalid ChannelWithdraw orderings and double-spend after withdraw
+      validateMantleTxStateless(unhashedTx([transfer, withdraw])).error ==
+        StatelessLedgerError.NoteConflict
+      validateMantleTxStateless(unhashedTx([deposit, withdraw])).error ==
+        StatelessLedgerError.NoteConflict
+      validateMantleTxStateless(unhashedTx([chanTransfer, withdraw])).error ==
+        StatelessLedgerError.NoteConflict
+      validateMantleTxStateless(unhashedTx([withdraw, withdraw])).error ==
+        StatelessLedgerError.NoteConflict
+      validateMantleTxStateless(unhashedTx([withdraw, chanTransfer])).error ==
+        StatelessLedgerError.NoteConflict
+      validateMantleTxStateless(unhashedTx([withdraw, transfer, transfer])).error ==
+        StatelessLedgerError.DoubleSpend
+      # Invalid SdpDeclare intra-tx conflicts
+      validateMantleTxStateless(unhashedTx([declare, transfer])).error ==
+        StatelessLedgerError.NoteConflict
+      validateMantleTxStateless(unhashedTx([declare, deposit])).error ==
+        StatelessLedgerError.NoteConflict
+      validateMantleTxStateless(unhashedTx([declare, withdraw])).error ==
+        StatelessLedgerError.NoteConflict
+      validateMantleTxStateless(unhashedTx([declare, chanTransfer])).error ==
+        StatelessLedgerError.NoteConflict
+      validateMantleTxStateless(unhashedTx([transfer, declare])).error ==
+        StatelessLedgerError.NoteConflict
+      validateMantleTxStateless(unhashedTx([deposit, declare])).error ==
+        StatelessLedgerError.NoteConflict
+      validateMantleTxStateless(unhashedTx([chanTransfer, declare])).error ==
+        StatelessLedgerError.NoteConflict
+      validateMantleTxStateless(unhashedTx([declare, declare])).error ==
+        StatelessLedgerError.NoteConflict
 
   test "toStatelessLedgerError: maps EncodingError variants correctly":
     check:

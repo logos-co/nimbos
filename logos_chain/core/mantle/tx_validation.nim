@@ -11,7 +11,7 @@
 {.push raises: [], gcsafe.}
 
 import
-  std/[sets, sequtils],
+  std/[sequtils, sets, tables],
   ./poc_verifier,
   ./primitives,
   ./operations,
@@ -70,15 +70,27 @@ proc validateMantleTxStateless*(
     return err(StatelessLedgerError.InvalidProof)
 
   var
-    allInputs: HashSet[NoteId]
+    spentInputs: HashSet[NoteId]
+    withdrawnInputs: HashSet[NoteId]
+    declaredNotes: Table[NoteId, set[ServiceType]]
     hasSigCrypto = false
     hasHeavyZk = false
 
-  template checkInputs(inputs: Inputs): untyped =
+  template checkInputs(inputs: Inputs, tag: static OpPayloadTag): untyped =
     if inputs.noteIds.len == 0:
       return err(StatelessLedgerError.EmptyInputs)
-    if inputs.noteIds.anyIt(allInputs.containsOrIncl(it)):
-      return err(StatelessLedgerError.DoubleSpend)
+    for id in inputs.noteIds:
+      if id in declaredNotes:
+        return err(StatelessLedgerError.NoteConflict)
+      when tag == OpPayloadTag.ChannelWithdraw:
+        if id in spentInputs or withdrawnInputs.containsOrIncl(id):
+          return err(StatelessLedgerError.NoteConflict)
+      else:
+        when tag == OpPayloadTag.ChannelTransfer:
+          if id in withdrawnInputs:
+            return err(StatelessLedgerError.NoteConflict)
+        if spentInputs.containsOrIncl(id):
+          return err(StatelessLedgerError.DoubleSpend)
 
   # Phase 1: Structural, bounds, and payload shape checks
   for i in 0 ..< stx.tx.ops.len:
@@ -90,7 +102,7 @@ proc validateMantleTxStateless*(
     case op.payload.kind
     of Transfer:
       template t: untyped = op.payload.transfer
-      checkInputs(t.inputs)
+      checkInputs(t.inputs, OpPayloadTag.Transfer)
       ?assert_valid_output(t.outputs.notes)
 
     of ChannelDeposit:
@@ -99,14 +111,14 @@ proc validateMantleTxStateless*(
       # deposit would otherwise pass this function.
       template cd: untyped = op.payload.channelDeposit
       ?checkOperationData(cd.metadata)
-      checkInputs(cd.inputs)
+      checkInputs(cd.inputs, OpPayloadTag.ChannelDeposit)
 
     of ChannelWithdraw:
-      checkInputs(op.payload.channelWithdraw.inputs)
+      checkInputs(op.payload.channelWithdraw.inputs, OpPayloadTag.ChannelWithdraw)
 
     of ChannelTransfer:
       template ct: untyped = op.payload.channelTransfer
-      checkInputs(ct.inputs)
+      checkInputs(ct.inputs, OpPayloadTag.ChannelTransfer)
       ?assert_valid_output(ct.outputs.notes)
 
     of ChannelConfig:
@@ -122,7 +134,16 @@ proc validateMantleTxStateless*(
       hasSigCrypto = true
 
     of SdpDeclare:
-      ?validateLocators(op.payload.sdpDeclare)
+      template decl: untyped = op.payload.sdpDeclare
+      ?validateLocators(decl)
+      if decl.serviceNoteId in spentInputs:
+        return err(StatelessLedgerError.NoteConflict)
+      declaredNotes.withValue(decl.serviceNoteId, services):
+        if decl.serviceType in services[]:
+          return err(StatelessLedgerError.NoteConflict)
+        services[].incl(decl.serviceType)
+      do:
+        declaredNotes[decl.serviceNoteId] = {decl.serviceType}
       hasSigCrypto = true
 
     of SdpWithdraw, SdpActive, ClaimPowReward:

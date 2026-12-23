@@ -358,6 +358,7 @@ func shouldRemember(err: StatelessLedgerError): bool =
       StatelessLedgerError.VerifierNotInitialised:
     false
   of StatelessLedgerError.DoubleSpend,
+      StatelessLedgerError.NoteConflict,
       StatelessLedgerError.ZeroValueNote,
       StatelessLedgerError.UnsupportedOp,
       StatelessLedgerError.EmptyLocators,
