@@ -21,7 +21,8 @@ from ./primitives import MaxOperationDataSize
 type
   StatelessLedgerError* {.pure.} = enum
     ## Stateless and monotonic terminal transaction errors.
-    DoubleSpend ## same NoteId appears twice as an input across the transaction
+    DoubleSpend ## same NoteId consumed more than once across spend operations
+    NoteConflict ## NoteId has conflicting intra-tx channel withdraw or SDP service lock
     ZeroValueNote ## output Note has value == 0
     InvalidProof ## ZK multi-sig, transfer, or signature verify failed
     UnsupportedOp ## Op kind not yet wired in this ledger version
