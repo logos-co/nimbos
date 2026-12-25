@@ -19,13 +19,15 @@ type
   UtxoStoreError* {.pure.} = enum
     NotFound
 
+  UtxoMap* = HashTrieMap[NoteId, tuple[utxo: Utxo, leafIndex: int]]
+
   UtxoStore* = object
-    utxos: HashTrieMap[NoteId, tuple[utxo: Utxo, leafIndex: int]]
+    utxos: UtxoMap
     tree: DynamicMerkleTree[NoteId, Poseidon2Hasher]
 
 func init*(_: typedesc[UtxoStore]): UtxoStore =
   UtxoStore(
-    utxos: HashTrieMap[NoteId, tuple[utxo: Utxo, leafIndex: int]].init(),
+    utxos: UtxoMap.init(),
     tree: DynamicMerkleTree[NoteId, Poseidon2Hasher].init(),
   )
 
@@ -35,7 +37,7 @@ func len*(s: UtxoStore): int =
 func isEmpty*(s: UtxoStore): bool =
   s.utxos.isEmpty
 
-func utxos*(s: UtxoStore): lent HashTrieMap[NoteId, tuple[utxo: Utxo, leafIndex: int]] =
+func utxos*(s: UtxoStore): lent UtxoMap =
   ## Read-only view of the underlying NoteId → (Utxo, leafIndex) map.
   s.utxos
 

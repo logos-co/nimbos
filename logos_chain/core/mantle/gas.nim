@@ -64,4 +64,7 @@ func execution_gas*(op: Op, multisigThreshold: uint16): Gas =
   of LeaderClaim: EXECUTION_LEADER_CLAIM_GAS
   of ClaimPowReward: EXECUTION_CLAIM_POW_REWARD_GAS
 
+func storage_gas*(txByteLen: int): Gas =
+  Gas(txByteLen)
+
 {.pop.}

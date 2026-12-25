@@ -7,7 +7,7 @@
 
 ## Leader reward pool + global voucher Merkle tree for `LeaderClaim` ops.
 ##
-## Spec: [Anonymous Leaders Reward Protocol v1.1.0](https://github.com/logos-co/logos-lips/blob/b4388aae3549e5ebf0307258b825e766efcb9c38/docs/blockchain/raw/bedrock-anonymous-leaders-reward.md)
+## Spec: [Anonymous Leaders Reward Protocol v1.1.0](https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/bedrock-anonymous-leaders-reward.md)
 ##
 ## One Merkle tree of voucher commitments spans the full chain. On the **first
 ## block of each new epoch**, ``addEpochVouchers`` appends the departing epoch's
@@ -21,9 +21,11 @@ import
   ../utils/hash_trie_map,
   intops,
   results,
-  ../core/mantle/[primitives, operations],
+  ../core/mantle/[primitives, operations, utxo],
   ../utils/dynamic_merkle_tree,
   ./types
+
+from ../core/mantle/tx_hashing import opId
 
 export primitives, results, types
 
@@ -59,6 +61,9 @@ func voucherTree*(s: LeaderState): lent VoucherMerkleTree =
 func leadersRewards*(s: LeaderState): Value =
   s.leadersRewards
 
+func pendingReward*(s: LeaderState): Value =
+  s.pending.reward
+
 func contains*(s: LeaderState, nf: VoucherNullifier): bool =
   nf in s.spentNullifiers
 
@@ -89,12 +94,17 @@ func recordBlockLeader*(
   s.pending.vouchers.add(voucher)
   s
 
-func addPendingRewards*(s: sink LeaderState, reward: Value): LeaderState =
+func addPendingRewards*(
+    s: sink LeaderState, reward: Value
+): Result[LeaderState, LedgerError] =
   ## Credits one block's leader reward to the epoch's pending pool.
   # Voucher staging and reward crediting are separate steps: the voucher is
   # known at header apply, the reward only after the block's txs have run.
-  s.pending.reward += reward
-  s
+  let (res, didOverflow) = overflowingAdd(s.pending.reward, reward)
+  if didOverflow:
+    return err(BalanceOutOfRange)
+  s.pending.reward = res
+  ok(s)
 
 func addEpochVouchers*(
     s: sink LeaderState,
@@ -116,6 +126,13 @@ func recordClaim(
   s.spentNullifiers = s.spentNullifiers.insert(nf, ())
   s.leadersRewards -= reward
   (state: s, reward: reward)
+
+func leaderClaimUtxo*(op: LeaderClaimPayload, reward: Value): Utxo =
+  Utxo(
+    opId: opId(op),
+    outputIndex: 0,
+    note: Note(value: reward, zkPublicKey: op.publicKey),
+  )
 
 func tryRecordClaim*(
     s: sink LeaderState,

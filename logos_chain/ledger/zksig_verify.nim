@@ -14,6 +14,13 @@ import
   ../core/[crypto/types, mantle/proofs],
   ../zk/zksign
 
+type
+  ZkSigVerifier* = proc(
+    proof: ZkSigProof,
+    txHash: Hash32,
+    publicKeys: openArray[ZkPublicKey],
+  ): Result[void, LedgerError] {.gcsafe, raises: [].}
+
 proc verifyZkSig*(
     proof: ZkSigProof,
     txHash: Hash32,

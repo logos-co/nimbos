@@ -14,7 +14,7 @@ import
   std/tables,
   ./[
     balance, types, cryptarchia_state, channel_state, mantle_state,
-    poq_verifier, epoch_state, fee_market, block_rewards, pow_state,
+    poq_verifier, epoch_state, fee_market, block_rewards, pow_state, zksig_verify,
   ],
   ./sdp/[registry, ops],
   ../core/mantle/gas,
@@ -24,7 +24,7 @@ import
 from ../core/crypto/types import ZkPublicKey
 export
   types, balance, cryptarchia_state, channel_state, mantle_state, epoch_state, registry,
-  poq_verifier, fee_market, block_rewards, gas, pow_state
+  poq_verifier, fee_market, block_rewards, gas, pow_state, zksig_verify
 
 type
   LedgerState* = object
@@ -50,6 +50,18 @@ type
     config: LedgerConfig
     leaderProofVerifier: LeaderProofVerifier
     poqVerifier: ProofOfQuotaVerifier
+    zkSigVerifier: ZkSigVerifier
+
+  BlockTxTotals* = object
+    executionGas*: Gas
+    feeCollected*: GasCost
+    feeTip*: GasCost
+
+  BlockRewardSplit = object
+    pooledFees: GasCost
+    powRefill: GasCost
+    blendReward: Value
+    leaderReward: Value
 
 func latestUtxos*(s: LedgerState): lent UtxoStore =
   ## The live UTXO set.
@@ -255,6 +267,7 @@ proc tryApplyTx*(
     slot: SlotNumber,
     cfg: LedgerConfig,
     verifyPoq: ProofOfQuotaVerifier,
+    verifyZk: ZkSigVerifier,
 ): Result[Balance, LedgerError] =
   ## Applies one transaction in-place; the returned balance is the Transfer-only
   ## delta. `slot` is used by channel ops for sequencer rotation.
@@ -270,7 +283,7 @@ proc tryApplyTx*(
       let r =
         ?s.cryptarchiaLedger.tryApplyTransfer(
           s.sdp.state.serviceNotes, s.mantleLedger.channelNotes,
-          op.payload.transfer, proof.transferProof, tx.hash,
+          op.payload.transfer, proof.transferProof, tx.hash, verifyZk,
         )
       s.cryptarchiaLedger = r.state
       balance = ?balance.checkedAdd(r.balance)
@@ -283,6 +296,7 @@ proc tryApplyTx*(
         s.cryptarchiaLedger.latestUtxos,
         s.mantleLedger.channelNotes,
         epoch,
+        verifyZk,
       )
     of SdpWithdraw:
       s.sdp = ?tryApplySdpWithdraw(
@@ -292,6 +306,7 @@ proc tryApplyTx*(
         tx.hash,
         s.cryptarchiaLedger.latestUtxos,
         epoch,
+        verifyZk,
       )
     of SdpActive:
       s.sdp = ?tryApplySdpActive(
@@ -301,6 +316,7 @@ proc tryApplyTx*(
         tx.hash,
         epoch,
         verifyPoq,
+        verifyZk,
       )
     of ChannelInscribe:
       s.mantleLedger = ?s.mantleLedger.tryApplyChannelInscribe(
@@ -313,7 +329,7 @@ proc tryApplyTx*(
     of ChannelDeposit:
       let r = ?s.mantleLedger.tryApplyChannelDeposit(
         s.cryptarchiaLedger, s.sdp.state.serviceNotes,
-        op.payload.channelDeposit, proof.channelDepositProof, tx.hash,
+        op.payload.channelDeposit, proof.channelDepositProof, tx.hash, verifyZk,
       )
       # Field-wise update: a whole-object constructor would reset omitted fields.
       s.cryptarchiaLedger = r.cs
@@ -342,10 +358,9 @@ proc tryApplyTx*(
       let reward = s.pow.epochReward
       s.pow = ?s.pow.tryApplyClaim(
         claim, proof.claimPowRewardProof, tx.hash, slot,
-        s.epochs.activeEpoch.nonce, s.epochs.previousNonce, cfg.pow)
-      s.cryptarchiaLedger = s.cryptarchiaLedger.insertMintedUtxos([Utxo(
-        opId: opId(claim), outputIndex: 0,
-        note: Note(value: reward, zkPublicKey: claim.publicKey))])
+        s.epochs.activeEpoch.nonce, s.epochs.previousNonce, cfg.pow, verifyZk)
+      s.cryptarchiaLedger = s.cryptarchiaLedger.insertMintedUtxos(
+        [powClaimUtxo(claim, reward)])
   ok(balance)
 
 func txExecutionGas*(
@@ -368,7 +383,7 @@ func mandatory_fees*(
     txByteLen: int,
 ): Result[tuple[totalCost: GasCost, executionGas, storageGas: Gas], LedgerError] =
   let
-    storageGas = Gas(txByteLen)
+    storageGas = storage_gas(txByteLen)
     prices = s.feeMarket.gasPrices
     executionCost = execGas.checkedMul(prices.executionBaseFee).valueOr:
       return err(GasOverflow)
@@ -387,36 +402,88 @@ func mandatory_fees*(
     txByteLen = byteLen(tx)
   s.mandatory_fees(execGas, txByteLen)
 
+func computeBlockRewards(
+    s: LedgerState, totalFeeCollected, totalFeeTip: GasCost, cfg: LedgerConfig,
+): Result[BlockRewardSplit, LedgerError] =
+  # The pool takes a share of the collected fees. The rest is pooled for the
+  # block rewards:
+  # https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/overview-cryptoeconomics.md#proof-of-work-reward-pool
+  let
+    powRefill = feeShare(totalFeeCollected, cfg.pow)
+    # `powRefill` is at most `totalFeeCollected`, so this cannot wrap.
+    pooledFees = totalFeeCollected - powRefill
+    # The sum the emission formula sees includes this block's own net fee.
+    (blendReward, leaderShare) = block_reward(
+      s.epochs.activeEpoch.totalStake,
+      s.feeWindow.summedFees(s.blockNumber + 1, pooledFees),
+      pooledFees)
+    leaderReward = leaderShare.checkedAdd(totalFeeTip).valueOr:
+      return err(GasOverflow)
+  if s.sdp.blendRewards.epochIncome.checkedAdd(blendReward).isNone or
+      s.cryptarchiaLedger.leader.pendingReward.checkedAdd(leaderReward).isNone or
+      s.pow.pendingRefill.checkedAdd(powRefill).isNone:
+    return err(BalanceOutOfRange)
+  ok(BlockRewardSplit(
+    pooledFees: pooledFees,
+    powRefill: powRefill,
+    blendReward: blendReward,
+    leaderReward: leaderReward,
+  ))
+
+func checkBlockRewards*(
+    s: LedgerState, totalFeeCollected, totalFeeTip: GasCost, cfg: LedgerConfig,
+): Result[void, LedgerError] =
+  discard ?s.computeBlockRewards(totalFeeCollected, totalFeeTip, cfg)
+  ok()
+
 func creditBlockRewards*(
     state: sink LedgerState, totalFeeCollected, totalFeeTip: GasCost,
     cfg: LedgerConfig,
 ): Result[LedgerState, LedgerError] =
   ## Closes one block: diverts the PoW share of its fees, records the net
   ## fee and credits the leader pool.
-  # The window write comes first: the sum the emission formula sees includes
-  # this block's own net fee.
+  let rewards = ?state.computeBlockRewards(totalFeeCollected, totalFeeTip, cfg)
   var s = state
   s.blockNumber += 1
-  # The pool takes a share of the collected fees. The rest is pooled for the
-  # block rewards:
-  # https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/overview-cryptoeconomics.md#proof-of-work-reward-pool
-  let
-    refill = feeShare(totalFeeCollected, cfg.pow)
-    # `refill` is at most `totalFeeCollected`, so this cannot wrap.
-    pooled = totalFeeCollected - refill
-  s.feeWindow.update(s.blockNumber, pooled)
-  let
-    (blendShare, leaderShare) = block_reward(
-      s.epochs.activeEpoch.totalStake,
-      s.feeWindow.summedFees,
-      pooled)
-    leaderReward = leaderShare.checkedAdd(totalFeeTip).valueOr:
-      return err(GasOverflow)
-  s.sdp.blendRewards = ?s.sdp.blendRewards.addIncome(blendShare)
+  s.feeWindow.update(s.blockNumber, rewards.pooledFees)
+  s.sdp.blendRewards = ?s.sdp.blendRewards.addIncome(rewards.blendReward)
   s.cryptarchiaLedger.leader =
-    s.cryptarchiaLedger.leader.addPendingRewards(leaderReward)
-  s.pow = ?s.pow.addPendingRefill(refill)
+    ?s.cryptarchiaLedger.leader.addPendingRewards(rewards.leaderReward)
+  s.pow = ?s.pow.addPendingRefill(rewards.powRefill)
   ok(s)
+
+proc applyTxStep*(
+    s: var LedgerState,
+    tx: ValidSignedMantleTx,
+    slot: SlotNumber,
+    cfg: LedgerConfig,
+    totalCost: GasCost,
+    execGas, storageGas: Gas,
+    totals: var BlockTxTotals,
+    verifyPoq: ProofOfQuotaVerifier,
+    verifyZk: ZkSigVerifier,
+): Result[void, LedgerError] =
+  # The state, not the caller, is the source of truth for the epoch.
+  let txBalance =
+    ?s.tryApplyTx(tx, s.epochs.activeEpoch.epoch, slot, cfg, verifyPoq, verifyZk)
+  if not txBalance.covers(totalCost):
+    return err(InsufficientBalance)
+  totals.feeCollected = totals.feeCollected.checkedAdd(totalCost).valueOr:
+    return err(GasOverflow)
+  # tx_priority_tip = checked_uint64(tx_balance - tx_mandatory_fee): only
+  # the difference is narrowed — a wide balance with a small tip stays valid.
+  let tip = ?checked_uint64(?txBalance.checkedSub(totalCost.to(Balance)))
+  totals.feeTip = totals.feeTip.checkedAdd(tip).valueOr:
+    return err(GasOverflow)
+  totals.executionGas = totals.executionGas.checkedAdd(execGas).valueOr:
+    return err(GasOverflow)
+  if totals.executionGas > MAX_EXECUTION_GAS_PER_BLOCK:
+    return err(TooMuchExecutionGas)
+  # Per-epoch usage counter driving the storage market (spec C_usage).
+  s.feeMarket.storageGasConsumedInEpoch =
+    s.feeMarket.storageGasConsumedInEpoch.checkedAdd(storageGas).valueOr:
+      return err(GasOverflow)
+  ok()
 
 proc tryApplyTxns*(
     state: sink LedgerState,
@@ -425,39 +492,20 @@ proc tryApplyTxns*(
     blockId: BlockId,
     cfg: LedgerConfig,
     verifyPoq: ProofOfQuotaVerifier,
+    verifyZk: ZkSigVerifier,
 ): Result[LedgerState, LedgerError] =
   ## Applies a block's transactions in order under the state's active epoch;
   ## each tx's transfer surplus must cover its total gas cost.
   var
     s = state
-    blockExecutionGas = Gas(0)
-    totalFeeCollected = GasCost(0)
-    totalFeeTip = GasCost(0)
-  # The state, not the caller, is the source of truth for the epoch.
-  let epoch = s.epochs.activeEpoch.epoch
+    totals: BlockTxTotals
   for tx in txs:
-    let
-      (totalCost, execGas, storageGas) = ?s.mandatory_fees(tx)
-      txBalance = ?s.tryApplyTx(tx, epoch, slot, cfg, verifyPoq)
-    if not txBalance.covers(totalCost):
-      return err(InsufficientBalance)
-    totalFeeCollected = totalFeeCollected.checkedAdd(totalCost).valueOr:
-      return err(GasOverflow)
-    # tx_priority_tip = checked_uint64(tx_balance - tx_mandatory_fee): only
-    # the difference is narrowed — a wide balance with a small tip stays valid.
-    let tip = ?checked_uint64(?txBalance.checkedSub(totalCost.to(Balance)))
-    totalFeeTip = totalFeeTip.checkedAdd(tip).valueOr:
-      return err(GasOverflow)
-    blockExecutionGas = blockExecutionGas.checkedAdd(execGas).valueOr:
-      return err(GasOverflow)
-    if blockExecutionGas > MAX_EXECUTION_GAS_PER_BLOCK:
-      return err(TooMuchExecutionGas)
-    # Per-epoch usage counter driving the storage market (spec C_usage).
-    s.feeMarket.storageGasConsumedInEpoch =
-      s.feeMarket.storageGasConsumedInEpoch.checkedAdd(storageGas).valueOr:
-        return err(GasOverflow)
-  s = ?s.creditBlockRewards(totalFeeCollected, totalFeeTip, cfg)
-  s.feeMarket = s.feeMarket.updateExecutionMarket(blockExecutionGas)
+    let (totalCost, execGas, storageGas) = ?s.mandatory_fees(tx)
+    ?applyTxStep(
+      s, tx, slot, cfg, totalCost, execGas, storageGas, totals,
+      verifyPoq, verifyZk)
+  s = ?s.creditBlockRewards(totals.feeCollected, totals.feeTip, cfg)
+  s.feeMarket = s.feeMarket.updateExecutionMarket(totals.executionGas)
   # Per-epoch load counter driving the Blend difficulty retarget.
   s.epochs = s.epochs.recordBlockTxs(uint64(txs.len))
   # The block is not in the window while its own claims run. A claim cannot
@@ -472,6 +520,7 @@ func init*[Id](
     config: LedgerConfig,
     leaderProofVerifier: LeaderProofVerifier = verifyLeaderProof,
     poqVerifier: ProofOfQuotaVerifier = verifyProofOfQuota,
+    zkSigVerifier: ZkSigVerifier = verifyZkSig,
 ): Ledger[Id] =
   ## Constructs a Ledger seeded with one `(id, state)` entry.
   var states: Table[Id, LedgerState]
@@ -481,6 +530,7 @@ func init*[Id](
     config: config,
     leaderProofVerifier: leaderProofVerifier,
     poqVerifier: poqVerifier,
+    zkSigVerifier: zkSigVerifier,
   )
 
 func state*[Id](l: Ledger[Id], id: Id): Opt[LedgerState] =
@@ -512,6 +562,12 @@ func config*[Id](l: Ledger[Id]): lent LedgerConfig {.inline.} =
 template leaderProofVerifier*[Id](l: Ledger[Id]): LeaderProofVerifier =
   l.leaderProofVerifier
 
+template poqVerifier*[Id](l: Ledger[Id]): ProofOfQuotaVerifier =
+  l.poqVerifier
+
+template zkSigVerifier*[Id](l: Ledger[Id]): ZkSigVerifier =
+  l.zkSigVerifier
+
 func commitUpdate*[Id](
     l: var Ledger[Id],
     id: Id,
@@ -532,6 +588,7 @@ proc prepareUpdate*[Id](
     txs: openArray[ValidSignedMantleTx],
 ): Result[LedgerState, LedgerError] =
   ## Applies transactions to a pre-validated headerState.
-  headerState.tryApplyTxns(txs, slot, blockId, l.config, l.poqVerifier)
+  headerState.tryApplyTxns(
+    txs, slot, blockId, l.config, l.poqVerifier, l.zkSigVerifier)
 
 {.pop.}

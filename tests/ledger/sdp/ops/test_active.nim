@@ -99,7 +99,7 @@ suite "ledger/sdp/ops/active — blend activity":
   test "a valid activity proof is recorded against the target epoch":
     let applied = tryApplySdpActive(
       target.registry, mkTargetActivity(target), fixtureProof,
-      fixtureTxHash, 1, acceptAllPoq).expect("valid blend activity")
+      fixtureTxHash, 1, acceptAllPoq, verifyZkSig).expect("valid blend activity")
     let info = getDeclaration(applied.state, target.declId).get()
     check:
       applied.blendRewards.target.get.tracker.submitted.len == 1
@@ -109,6 +109,6 @@ suite "ledger/sdp/ops/active — blend activity":
   test "a rejected proof of quota invalidates the op":
     check tryApplySdpActive(
       target.registry, mkTargetActivity(target), fixtureProof,
-      fixtureTxHash, 1, rejectAllPoq).error == InvalidTxProof
+      fixtureTxHash, 1, rejectAllPoq, verifyZkSig).error == InvalidTxProof
 
 {.pop.}

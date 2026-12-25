@@ -6,7 +6,7 @@
 # at your option, this file may not be copied, modified, or distributed except according to those terms.
 
 ## Uncle validity rules, Cryptarchia "Block Header Validation" step 10.
-## Spec: https://github.com/logos-co/logos-lips/blob/fddc2c1911626f7b1949360b8924bb6c05252bff/docs/blockchain/raw/cryptarchia-v1-protocol.md#uncle-references
+## Spec: https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/cryptarchia-v1-protocol.md#uncle-references
 
 {.push raises: [], gcsafe.}
 
@@ -24,6 +24,9 @@ type UncleError* {.pure.} = enum
   OnChain ## U is on the chain of A
   InvalidSignature ## σ_U does not verify over U under its leader key
   InvalidProof ## PoL of U fails against the parent state advanced to sl_U
+
+func uncleWindowStart*(slot: SlotNumber, cfg: LedgerConfig): SlotNumber =
+  if slot > cfg.uncleWindowSlots: slot - cfg.uncleWindowSlots else: SlotNumber(0)
 
 proc validateUncles*(
     blk: AdmittedBlock,
@@ -47,9 +50,7 @@ proc validateUncles*(
   # first node older than the window. A parent not seen by then is out of
   # the window. The start saturates at slot 0 for a block younger than the
   # window.
-  let
-    window = ledger.config.uncleWindowSlots
-    windowStart = if slot > window: slot - window else: SlotNumber(0)
+  let windowStart = uncleWindowStart(slot, ledger.config)
   var
     parentSlots: array[MaxUncles, Opt[SlotNumber]]
     current = blk.header.parentBlock

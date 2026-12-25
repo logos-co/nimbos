@@ -135,6 +135,18 @@ func mkValidTx*(htx: HashedSignedMantleTx): ValidSignedMantleTx =
 func mkValidTx*(stx: sink SignedMantleTx): ValidSignedMantleTx =
   mkValidTx(mkHashedSignedTx(stx))
 
+func mkTrivialSignedTransfer*(
+    inputs: openArray[NoteId],
+    outputs: openArray[Note],
+): tuple[tx: ValidSignedMantleTx, outIds: seq[NoteId]] =
+  let
+    stx = mkSignedTransferTx(inputs, outputs)
+    trOpId = opId(stx.tx.ops[0].payload.transfer).expect("valid transfer opId")
+  var outIds = newSeqOfCap[NoteId](outputs.len)
+  for i, n in outputs:
+    outIds.add(Utxo(opId: trOpId, outputIndex: uint64(i), note: n).id)
+  (mkValidTx(stx), outIds)
+
 func mkValidGenesisTx*(htx: HashedSignedMantleTx): ValidGenesisMantleTx =
   createValidGenesisTxForTest(htx)
 

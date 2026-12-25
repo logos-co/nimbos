@@ -56,11 +56,12 @@ proc tryApplyChannelDeposit*(
     op: ChannelDepositPayload,
     sig: ZkSigProof,
     txHash: Hash32,
+    verifyZk: ZkSigVerifier,
 ): Result[tuple[ms: MantleState, cs: CryptarchiaState], LedgerError] =
   ## ChannelDeposit — consumes the input UTXOs and re-creates them as channel
   ## notes. Validate-then-apply.
   ?validateChannelDeposit(
-    ms.channels, ms.channelNotes, cs, serviceNotes, op, sig, txHash)
+    ms.channels, ms.channelNotes, cs, serviceNotes, op, sig, txHash, verifyZk)
   let r = ?applyChannelDeposit(ms.channelNotes, cs, op)
   ms.channelNotes = r.channelNotes
   ok((ms, r.cs))
