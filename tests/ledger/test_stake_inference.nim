@@ -14,20 +14,21 @@ import
 
 const
   # k = 10, f = 1/2 → base period 20, TSI window 6·20 = 120 slots,
-  # expected density = 120 · 500 / 1000 = 60 blocks.
+  # expected density = 120 · 1/2 = 60 blocks.
   testPeriod = 120'u64
-  testBeta = fixedPoint(NonNegativeRatio(num: 1, den: 1))
-  testF = fixedPoint(NonNegativeRatio(num: 1, den: 2))
+  testBeta = Ratio(num: 1, den: 1)
+  testF = Ratio(num: 1, den: 2)
 
+# The expected values of the tests below are the result of the Total Stake
+# Inference pseudocode with the change of lips PR #529, run in Python.
+# https://github.com/logos-co/logos-lips/pull/529
 suite "ledger/stake_inference":
   test "zero density collapses the estimate to the floor":
     check total_stake_inference(1000, 0, testPeriod, testBeta, testF) == 1
 
   test "high density raises the estimate":
-    let estimate = total_stake_inference(1000, 120, testPeriod, testBeta, testF)
-    check:
-      estimate > 1000
-      estimate == 2000 # measured = 2× expected doubles the estimate at beta = 1
+    # measured = 2× expected doubles the estimate at beta = 1.
+    check total_stake_inference(1000, 120, testPeriod, testBeta, testF) == 2000
 
   test "exact density keeps the estimate unchanged":
     check total_stake_inference(1000, 60, testPeriod, testBeta, testF) == 1000
@@ -36,29 +37,37 @@ suite "ledger/stake_inference":
     check total_stake_inference(1000, 30, testPeriod, testBeta, testF) == 500
 
   test "smaller beta damps the correction":
-    let halfBeta = fixedPoint(NonNegativeRatio(num: 1, den: 2))
-    # measured = 2× expected: error is −tse, correction −tse/2 → 1.5× estimate.
-    check total_stake_inference(1000, 120, testPeriod, halfBeta, testF) == 1500
+    # measured = 2× expected at beta = 1/2: 1000 · (1/2 + 1/2 · 2) = 1500.
+    check total_stake_inference(
+      1000, 120, testPeriod, Ratio(num: 1, den: 2), testF) == 1500
 
   test "estimate at uint64.high stays in range":
-    # Half the expected density halves the estimate at beta = 1; the
-    # intermediate fixed-point products must not overflow at the maximum
-    # representable stake.
     check total_stake_inference(uint64.high, 30, testPeriod, testBeta, testF) ==
       uint64.high div 2
 
-  test "fixed-point parity per deployment":
-    # beta_p: mainnet 1/1, devnet 1/2, standalone 1/10
-    check:
-      fixedPoint(NonNegativeRatio(num: 1, den: 1)) == 1000
-      fixedPoint(NonNegativeRatio(num: 1, den: 2)) == 500
-      fixedPoint(NonNegativeRatio(num: 1, den: 10)) == 100
-      # f_p: mainnet 1/30, devnet 1/20, standalone 1/10
-      fixedPoint(NonNegativeRatio(num: 1, den: 30)) == 33
-      fixedPoint(NonNegativeRatio(num: 1, den: 20)) == 50
-      fixedPoint(NonNegativeRatio(num: 1, den: 10)) == 100
-      # 17 fractional digits: the ×Precision product exceeds uint64
-      fixedPoint(NonNegativeRatio(
-      num: 99999999999999999'u64, den: 100000000000000000'u64)) == 999
+  # Fails when `f` is truncated to `⌊f · 1000⌋ / 1000`, as before 1.3.0: that
+  # gives 1_045_579_249.
+  test "f = 1/30 is exact":
+    check total_stake_inference(
+      1_000_000_000, 7000, 194_400, Ratio(num: 1, den: 2),
+      Ratio(num: 1, den: 30)) == 1_040_123_456'u64
+
+  # Fails when the estimate is not capped: `truncate` then keeps only the
+  # low 64 bits.
+  test "an estimate above uint64 is capped at 2^64 - 1":
+    check total_stake_inference(uint64.high, 240, testPeriod, testBeta, testF) ==
+      uint64.high
+
+  # Guards the unsigned subtraction: fails when the negative term of a beta
+  # above 1 wraps.
+  test "beta above 1 with a negative numerator gives the floor":
+    check total_stake_inference(
+      1000, 10, testPeriod, Ratio(num: 2, den: 1), testF) == 1
+
+  # Fails when the negative term is not subtracted: that gives 4333.
+  test "beta above 1 with a positive numerator":
+    # 1000 · (−120 + 200) div 120.
+    check total_stake_inference(
+      1000, 50, testPeriod, Ratio(num: 2, den: 1), testF) == 666
 
 {.pop.}

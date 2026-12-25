@@ -5,408 +5,241 @@
 #   * Apache v2 license (license terms in the root directory or at https://opensource.org/licenses/LICENSE-2.0).
 # at your option, this file may not be copied, modified, or distributed except according to those terms.
 
+## Deployment settings: the era schedule, the protocol names and the genesis.
 ## **Genesis:** deployment YAML must define ``cryptarchia.genesis_block`` (Bedrock layout:
 ## ``header``, ``signature``, ``transactions``; the first transaction carries ``mantle_tx`` and
-## ``ops_proofs``). Parsed into ``CryptarchiaDeploymentSettings.genesisState`` (``GenesisState``:
+## ``ops_proofs``). Parsed into ``DeploymentSettings.genesisState`` (``GenesisState``:
 ## signed genesis mantle tx, ``faucet_pk``, ``genesis_block.header``, and ``genesis_block.signature``).
 
 {.push raises: [].}
 
 import
-  std/strutils,
+  std/[os, strutils],
   confutils/defs,
   stew/io2,
   stint,
-  yaml/dom,
-  ./deployment_settings_helpers
+  yaml/[data, dom],
+  ../core/era/schedule,
+  ./[deployment_settings_helpers, era_schedule]
 
-from ../consensus/clock import
-  EpochSchedule, blocksForSlots, epochLength, slotsForBlocks
-from ../core/mantle/primitives import EpochNumber, NumberOfEpochs, TokenValue
-from ../core/types import createGenesisHeader
+from ../core/mantle/primitives import TokenValue
+from ../core/types import blockId, createGenesisHeader
+from ../ledger/sdp/blend_rewards import MaxCircuitQuota
+from ../ledger/sdp/state import SnapshotFinalizationDelay
 from ../zk/pol_lottery import Bn254POrder, isSupportedLotteryF
 
-export
-  dom,
-  deployment_settings_helpers,
-  EpochNumber,
-  NumberOfEpochs
+export dom, deployment_settings_helpers, schedule
 
 type
-  BlendSchedulerCover = object
-    messageFrequencyPerRound*: float
-
-  BlendSchedulerDelayer = object
-    maximumReleaseDelayInRounds: int
-
-  BlendScheduler = object
-    cover*: BlendSchedulerCover
-    delayer*: BlendSchedulerDelayer
-
-  BlendCore = object
-    scheduler*: BlendScheduler
-    activityThresholdSensitivity*: int
-
-  BlendCommon = object
-    numBlendLayers*: int
-    minimumNetworkSize*: int
-    protocolName*: string
-    dataReplicationFactor*: int
-
-  BlendSettings = object
-    common*: BlendCommon
-    core*: BlendCore
-
-  NetworkDeploymentSettings = object
+  ProtocolNames* = object
+    ## The protocol names and topics of the network.
     kademliaProtocolName*: string
     identifyProtocolName*: string
     chainSyncProtocolName*: string
-
-  EpochConfig = object
-    epochStakeDistributionStabilization*: int
-    epochPeriodNonceBuffer*: int
-    epochPeriodNonceStabilization*: int
-
-  BnServiceParams* = object
-    inactivityPeriod*: NumberOfEpochs
-    epoch*: EpochNumber
-
-  MinStake* = object
-    threshold*: TokenValue
-
-  SdpConfig* = object
-    bn*: BnServiceParams
-    minStake*: MinStake
-
-  PowRewardSettings* = object
-    genesisPool*: uint64 ## POW_REWARD_POOL_GENESIS
-    minimumDifficulty*: uint32 ## n in REWARD_TARGET_CAP = p // 2**n
-    emaSmoothingFactor*: uint64 ## F
-    emaSmoothingPrecision*: uint64 ## P
-    targetClaimsPerBlock*: uint64
-    rateNum*: uint64
-    rateDen*: uint64
-    powShare*: uint64
-    shareDen*: uint64
-    slotWindow*: uint64 ## WINDOW, in slots
-
-  CryptarchiaDeploymentSettings = object
-    epochConfig*: EpochConfig
-    securityParam*: int
-    uncleReferenceWindowInBlock*: uint32 ## W, in expected block intervals
-    slotActivationCoeff*: NonNegativeRatio ## f — exact rational, no float
-    learningRate*: NonNegativeRatio ## beta — parsed exactly from the decimal scalar
-    sdpConfig*: SdpConfig
-    powReward*: PowRewardSettings
     gossipsubProtocol*: string
-    genesisState*: GenesisState
-
-  TimeDeploymentSettings = object
-    slotDuration*: Duration
-
-  MempoolDeploymentSettings = object
-    pubsubTopic*: string
+    mempoolPubsubTopic*: string
 
   DeploymentSettings* = object
-    blend*: BlendSettings
-    network*: NetworkDeploymentSettings
-    cryptarchia*: CryptarchiaDeploymentSettings
-    time*: TimeDeploymentSettings
-    mempool*: MempoolDeploymentSettings
+    eras*: EraSchedule
+    protocolNames*: ProtocolNames
+    genesisPool*: TokenValue ## POW_REWARD_POOL_GENESIS
+    genesisState*: GenesisState
 
-func validateDeploymentSettingsStructure(root: YamlNode): Result[void, string] =
-  template needPath(path: openArray[string]) =
-    yamlGetPathNode(root, path).isOkOr:
-      return err("deployment-settings: missing or invalid path: " & path.join("."))
-  ? requireTopLevelMapping(root, "blend")
-  ? requireTopLevelMapping(root, "network")
-  ? requireTopLevelMapping(root, "cryptarchia")
-  ? requireTopLevelMapping(root, "time")
-  ? requireTopLevelMapping(root, "mempool")
-  needPath(["blend", "common", "num_blend_layers"])
-  needPath(["blend", "common", "minimum_network_size"])
-  needPath(["blend", "common", "protocol_name"])
-  needPath(["blend", "common", "data_replication_factor"])
-  needPath(["blend", "core", "scheduler"])
-  needPath(["blend", "core", "activity_threshold_sensitivity"])
-  needPath(["blend", "core", "scheduler", "cover", "message_frequency_per_round"])
-  needPath(["blend", "core", "scheduler", "delayer", "maximum_release_delay_in_rounds"])
-  needPath(["network", "kademlia_protocol_name"])
-  needPath(["network", "identify_protocol_name"])
-  needPath(["network", "chain_sync_protocol_name"])
-  needPath(["cryptarchia", "epoch_config", "epoch_stake_distribution_stabilization"])
-  needPath(["cryptarchia", "epoch_config", "epoch_period_nonce_buffer"])
-  needPath(["cryptarchia", "epoch_config", "epoch_period_nonce_stabilization"])
-  needPath(["cryptarchia", "security_param"])
-  needPath(["cryptarchia", "uncle_reference_window_in_block"])
-  needPath(["cryptarchia", "slot_activation_coeff", "numerator"])
-  needPath(["cryptarchia", "slot_activation_coeff", "denominator"])
-  needPath(["cryptarchia", "learning_rate"])
-  needPath(["cryptarchia", "sdp_config", "service_params", "BN", "inactivity_period"])
-  needPath(["cryptarchia", "sdp_config", "service_params", "BN", "epoch"])
-  needPath(["cryptarchia", "sdp_config", "min_stake", "threshold"])
-  needPath(["cryptarchia", "pow_config", "reward", "genesis_pool"])
-  needPath(["cryptarchia", "pow_config", "reward", "minimum_difficulty"])
-  needPath(["cryptarchia", "pow_config", "reward", "ema_smoothing_factor"])
-  needPath(["cryptarchia", "pow_config", "reward", "ema_smoothing_precision"])
-  needPath(["cryptarchia", "pow_config", "reward", "target_claims_per_block"])
-  needPath(["cryptarchia", "pow_config", "reward", "rate_num"])
-  needPath(["cryptarchia", "pow_config", "reward", "rate_den"])
-  needPath(["cryptarchia", "pow_config", "reward", "pow_share"])
-  needPath(["cryptarchia", "pow_config", "reward", "share_den"])
-  needPath(["cryptarchia", "pow_config", "reward", "slot_window"])
-  needPath(["cryptarchia", "gossipsub_protocol"])
-  needPath(["cryptarchia", "faucet_pk"])
-  ? validateCryptarchiaGenesisYaml(root)
-  needPath(["time", "slot_duration"])
-  needPath(["mempool", "pubsub_topic"])
-  ok()
-
-func powRewardSettingsFromYaml(root: YamlNode): Result[PowRewardSettings, string] =
-  template path(key: string): untyped =
-    ["cryptarchia", "pow_config", "reward", key]
-  ok(PowRewardSettings(
-    genesisPool: ? reqUInt64(root, path("genesis_pool")),
-    minimumDifficulty: ? reqUInt32(root, path("minimum_difficulty")),
-    emaSmoothingFactor: ? reqUInt64(root, path("ema_smoothing_factor")),
-    emaSmoothingPrecision: ? reqUInt64(root, path("ema_smoothing_precision")),
-    targetClaimsPerBlock: ? reqUInt64(root, path("target_claims_per_block")),
-    rateNum: ? reqUInt64(root, path("rate_num")),
-    rateDen: ? reqUInt64(root, path("rate_den")),
-    powShare: ? reqUInt64(root, path("pow_share")),
-    shareDen: ? reqUInt64(root, path("share_den")),
-    slotWindow: ? reqUInt64(root, path("slot_window"))))
-
-func deploymentSettingsFromYaml(root: YamlNode): Result[DeploymentSettings, string] =
-  let parsedGenesis = ? parseDeploymentGenesisState(root)
-  ok(DeploymentSettings(
-    blend: BlendSettings(
-      common: BlendCommon(
-        numBlendLayers: ? reqInt(root, ["blend", "common", "num_blend_layers"]),
-        minimumNetworkSize: ? reqInt(root, ["blend", "common", "minimum_network_size"]),
-        protocolName: ? reqScalar(root, ["blend", "common", "protocol_name"]),
-        dataReplicationFactor: ? reqInt(root, ["blend", "common", "data_replication_factor"])
-      ),
-      core: BlendCore(
-        scheduler: BlendScheduler(
-          cover: BlendSchedulerCover(
-            messageFrequencyPerRound: ? reqFloat(
-              root, ["blend", "core", "scheduler", "cover", "message_frequency_per_round"])
-          ),
-          delayer: BlendSchedulerDelayer(
-            maximumReleaseDelayInRounds: ? reqInt(
-              root, ["blend", "core", "scheduler", "delayer", "maximum_release_delay_in_rounds"])
-          )
-        ),
-        activityThresholdSensitivity: ? reqInt(root, ["blend", "core", "activity_threshold_sensitivity"])
-      )
-    ),
-    network: NetworkDeploymentSettings(
-      kademliaProtocolName: ? reqScalar(root, ["network", "kademlia_protocol_name"]),
-      identifyProtocolName: ? reqScalar(root, ["network", "identify_protocol_name"]),
-      chainSyncProtocolName: ? reqScalar(root, ["network", "chain_sync_protocol_name"])
-    ),
-    cryptarchia: CryptarchiaDeploymentSettings(
-      epochConfig: EpochConfig(
-        epochStakeDistributionStabilization: ? reqInt(
-          root, ["cryptarchia", "epoch_config", "epoch_stake_distribution_stabilization"]),
-        epochPeriodNonceBuffer: ? reqInt(
-          root, ["cryptarchia", "epoch_config", "epoch_period_nonce_buffer"]),
-        epochPeriodNonceStabilization: ? reqInt(
-          root, ["cryptarchia", "epoch_config", "epoch_period_nonce_stabilization"])
-      ),
-      securityParam: ? reqInt(root, ["cryptarchia", "security_param"]),
-      uncleReferenceWindowInBlock: ? reqUInt32(
-        root, ["cryptarchia", "uncle_reference_window_in_block"]),
-      slotActivationCoeff: NonNegativeRatio(
-        num: ? reqUInt64(root, ["cryptarchia", "slot_activation_coeff", "numerator"]),
-        den: ? reqUInt64(root, ["cryptarchia", "slot_activation_coeff", "denominator"])
-      ),
-      learningRate: ? reqDecimalRatio(root, ["cryptarchia", "learning_rate"]),
-      sdpConfig: SdpConfig(
-        bn: BnServiceParams(
-          inactivityPeriod: ? reqUInt32(
-            root, ["cryptarchia", "sdp_config", "service_params", "BN", "inactivity_period"]),
-          epoch: ? reqUInt32(root, ["cryptarchia", "sdp_config", "service_params", "BN", "epoch"]),
-        ),
-        minStake: MinStake(
-          threshold: ? reqUInt64(root, ["cryptarchia", "sdp_config", "min_stake", "threshold"]),
-        )
-      ),
-      powReward: ? powRewardSettingsFromYaml(root),
-      gossipsubProtocol: ? reqScalar(root, ["cryptarchia", "gossipsub_protocol"]),
-      genesisState: parsedGenesis
-    ),
-    time: TimeDeploymentSettings(
-      slotDuration: ? reqSlotDuration(root, ["time", "slot_duration"]),
-    ),
-    mempool: MempoolDeploymentSettings(
-      pubsubTopic: ? reqScalar(root, ["mempool", "pubsub_topic"])
-    )
-  ))
-
-func epochSchedule*(c: CryptarchiaDeploymentSettings): EpochSchedule =
-  ## The epoch phases over the base period. Requires positive
-  ## `security_param` and `f`.
-  EpochSchedule(
-    basePeriodLength:
-      slotsForBlocks(uint64(c.securityParam), c.slotActivationCoeff),
-    stakeDistributionStabilization:
-      uint64(c.epochConfig.epochStakeDistributionStabilization),
-    nonceBuffer: uint64(c.epochConfig.epochPeriodNonceBuffer),
-    nonceStabilization: uint64(c.epochConfig.epochPeriodNonceStabilization))
-
-func expectedBlocksPerEpoch*(c: CryptarchiaDeploymentSettings): uint64 =
-  ## `EXPECTED_BLOCKS_PER_EPOCH`: the epoch length in slots times `f`.
-  blocksForSlots(c.epochSchedule.epochLength, c.slotActivationCoeff)
-
-func rewardTargetCap*(settings: PowRewardSettings): UInt256 =
+func rewardTargetCap*(c: CryptarchiaParameters): UInt256 =
   ## `REWARD_TARGET_CAP`: the field modulus shifted right by `minimum_difficulty`.
-  if settings.minimumDifficulty >= 256:
+  if c.minimumDifficulty >= 256:
     0.u256
   else:
-    Bn254POrder shr int(settings.minimumDifficulty)
+    Bn254POrder shr int(c.minimumDifficulty)
 
-func rewardTargetFloor*(settings: PowRewardSettings): uint64 =
+func rewardTargetFloor*(c: CryptarchiaParameters): uint64 =
   ## `REWARD_TARGET_FLOOR`: max(1, ceil(F / (P - F))). Requires `F < P`.
   # ceil(F / d) is (F + d - 1) div d. With d = P - F the dividend is P - 1,
   # so no sum can overflow.
   let
-    f = settings.emaSmoothingFactor
-    p = settings.emaSmoothingPrecision
+    f = c.emaSmoothingFactor
+    p = c.emaSmoothingPrecision
   max(1'u64, (p - 1) div (p - f))
 
-proc parseDeploymentSettings*(text: string): Result[DeploymentSettings, string] =
-  let root = ? parseDeploymentSettingsYaml(text)
+func validateStructure(root: YamlNode): Result[void, string] =
+  template needPath(path: openArray[string]) =
+    yamlGetPathNode(root, path).isOkOr:
+      return err("deployment-settings: missing or invalid path: " & path.join("."))
+  ? requireTopLevelMapping(root, "eras")
+  ? requireTopLevelMapping(root, "network")
+  ? requireTopLevelMapping(root, "cryptarchia")
+  ? requireTopLevelMapping(root, "mempool")
+  needPath(["network", "kademlia_protocol_name"])
+  needPath(["network", "identify_protocol_name"])
+  needPath(["network", "chain_sync_protocol_name"])
+  needPath(["cryptarchia", "gossipsub_protocol"])
+  needPath(["cryptarchia", "genesis_pool"])
+  needPath(["cryptarchia", "faucet_pk"])
+  ? validateCryptarchiaGenesisYaml(root)
+  needPath(["mempool", "pubsub_topic"])
+  ok()
+
+const MaxIncludeDepth = 16
+
+proc resolveIncludes(
+    node: YamlNode, folder: string, depth = 0): Result[YamlNode, string] =
+  ## `node` with each `!include` replaced by the root node of the named file.
+  # A relative path starts at `folder`, the folder of the file that holds
+  # the tag. The depth limit stops a file that includes itself.
+  if $node.tag == "!include":
+    if node.kind != yScalar:
+      return err("deployment-settings: !include needs a path")
+    if depth >= MaxIncludeDepth:
+      return err("deployment-settings: !include nested deeper than " &
+        $MaxIncludeDepth & " levels")
+    let
+      name = node.content
+      path = if name.isAbsolute: name else: folder / name
+      text = readAllChars(path).valueOr:
+        return err("deployment-settings: cannot read " & name & ": " &
+          ioErrorMsg(error))
+      included = ? parseDeploymentSettingsYaml(text)
+    return resolveIncludes(included, path.parentDir, depth + 1)
+  case node.kind
+  of yScalar:
+    discard
+  of ySequence:
+    for child in node.elems.mitems:
+      child = ? resolveIncludes(child, folder, depth)
+  of yMapping:
+    var resolved: seq[(YamlNode, YamlNode)]
+    for key, value in node.pairs:
+      resolved.add((key, ? resolveIncludes(value, folder, depth)))
+    for (key, value) in resolved:
+      node[key] = value
+  ok(node)
+
+func scheduleErrorText(e: ScheduleError): string =
+  "deployment-settings: eras: entry " & $e.era & ": " &
+    (if e.kind == ScheduleErrorKind.InvalidParameters: $e.parameter.get
+     else: $e.kind)
+
+proc parseDeploymentSettings*(
+    text: string, folder: string): Result[DeploymentSettings, string] =
+  ## Settings from YAML `text`. `folder` is where an `!include` path starts.
+  let root = ? resolveIncludes(? parseDeploymentSettingsYaml(text), folder)
   if root.kind != yMapping:
     return err("deployment-settings: expected top-level mapping")
-  ? validateDeploymentSettingsStructure(root)
-  deploymentSettingsFromYaml(root)
+  ? validateStructure(root)
+  let
+    entries = ? parseEraSchedule(root)
+    genesisState = ? parseDeploymentGenesisState(root)
+  # A stale `body_root` in the file must fail at load.
+  if genesisState.header != createGenesisHeader(genesisState.validGenesisTx):
+    return err(
+      "deployment-settings: genesis_block.header does not match the header " &
+      "derived from the genesis mantle_tx")
+  let
+    param = cryptarchiaParameter(genesisState.validGenesisTx).valueOr:
+      return err("deployment-settings: " & $error)
+    eras = EraSchedule.init(
+        entries, blockId(genesisState.header), uint64(param.genesisTime)).valueOr:
+      return err(scheduleErrorText(error))
+  ok(DeploymentSettings(
+    eras: eras,
+    protocolNames: ProtocolNames(
+      kademliaProtocolName: ? reqScalar(root, ["network", "kademlia_protocol_name"]),
+      identifyProtocolName: ? reqScalar(root, ["network", "identify_protocol_name"]),
+      chainSyncProtocolName:
+        ? reqScalar(root, ["network", "chain_sync_protocol_name"]),
+      gossipsubProtocol: ? reqScalar(root, ["cryptarchia", "gossipsub_protocol"]),
+      mempoolPubsubTopic: ? reqScalar(root, ["mempool", "pubsub_topic"])),
+    genesisPool: ? reqUInt64(root, ["cryptarchia", "genesis_pool"]),
+    genesisState: genesisState))
+
+func validateEra(eras: EraSchedule, n: int): Result[void, string] =
+  ## The checks of one era that `validate` of the record does not make.
+  # lips PR #599 (not merged) makes the first three checks rules of the era
+  # record: https://github.com/logos-co/logos-lips/pull/599
+  template c: CryptarchiaParameters = eras.parameters(n).cryptarchia
+  template blend: BlendParameters = eras.parameters(n).blend
+  template need(cond: bool, msg: string) =
+    if not cond:
+      return err("deployment-settings: eras: entry " & $n & ": " & msg)
+  # Proof of Work, Parameters: "F < P". P - F is a divisor of the floor.
+  # https://github.com/logos-co/logos-lips/blob/a35a3dca7bf1c7f134e3bbc8d2d057965c4bdb3d/docs/blockchain/raw/proof-of-work.md#parameters
+  # The spec states this only in a code comment.
+  need(c.emaSmoothingFactor < c.emaSmoothingPrecision,
+    "ema_smoothing_factor must be below ema_smoothing_precision")
+  # Proof of Work, Parameters: REWARD_TARGET_CAP is above REWARD_TARGET_FLOOR
+  # and at most p - 1.
+  let cap = c.rewardTargetCap
+  need(cap > c.rewardTargetFloor.u256 and cap <= Bn254POrder - 1.u256,
+    "minimum_difficulty must give a cap above the floor and at most p - 1")
+  # Blend, Core Quota: "C · β_max > 0". The rounds of an epoch are its
+  # slots, and `validate` makes them at least 1.
+  # https://github.com/logos-co/logos-lips/blob/a35a3dca7bf1c7f134e3bbc8d2d057965c4bdb3d/docs/blockchain/raw/blend-protocol.md#core-quota
+  need(blend.numBlendLayers > 0 and blend.messageFrequencyPerRound.num > 0,
+    "num_blend_layers and message_frequency_per_round must be above 0")
+  # This release has lottery constants only for some `f`.
+  need(isSupportedLotteryF(c.slotActivationCoeff),
+    "slot_activation_coeff has no lottery constants in this release")
+  # Proof of Quota: "a quota may be at most 2^20 - 1". No rule of the era
+  # record states this bound, so this release checks it at load.
+  # https://github.com/logos-co/logos-lips/blob/a35a3dca7bf1c7f134e3bbc8d2d057965c4bdb3d/docs/blockchain/raw/proof-of-quota.md#constraints
+  need(
+    blend.numBlendLayers.u128 * (blend.dataReplicationFactor.u128 + 1.u128) <
+      MaxCircuitQuota.u128,
+    "the leader quota num_blend_layers * (1 + data_replication_factor) " &
+      "must be below 2^20 in this release")
+  # "EPOCH_POW_DISTRIBUTION_RATE_NUM must be at most
+  # EPOCH_POW_DISTRIBUTION_RATE_DEN", from lips PR #551 (not merged). The
+  # reward is then at most the pool.
+  # https://github.com/logos-co/logos-lips/pull/551
+  need(c.rateNum <= c.rateDen, "rate_num must be at most rate_den")
+  # lips PR #551 computes the reward in unsigned 128-bit integers. The three
+  # factors of the divisor are `uint64`, so their product can need 192 bits,
+  # and the spec does not say what occurs then. This release refuses the era
+  # at load.
+  need(
+    c.rateDen.u256 * c.targetClaimsPerBlock.u256 *
+      eras.expectedBlocksPerEpoch(n).u256 <= stuint(high(UInt128), 256),
+    "rate_den * target_claims_per_block * expected blocks per epoch " &
+      "must fit 128 bits")
+  # An `inactivity_period` below the snapshot delay excludes every
+  # declaration. The spec permits such a value, and no spec rule requires
+  # this check. This release refuses it at load.
+  need(c.serviceParams[ServiceType.bn] >= SnapshotFinalizationDelay,
+    "the inactivity_period of BN must be at least 2")
+  ok()
 
 func validateDeploymentSettings*(ds: DeploymentSettings): Result[void, string] =
   template need(cond: bool, msg: string) =
     if not cond:
       return err(msg)
-  need(ds.blend.common.numBlendLayers > 0, "blend.common.num_blend_layers must be > 0")
-  need(ds.blend.common.minimumNetworkSize > 0, "blend.common.minimum_network_size must be > 0")
-  need(ds.blend.common.dataReplicationFactor >= 0, "blend.common.data_replication_factor must be >= 0")
-  need(ds.blend.core.activityThresholdSensitivity > 0, "blend.core.activity_threshold_sensitivity must be > 0")
-  need(ds.blend.core.scheduler.cover.messageFrequencyPerRound > 0.0,
-    "blend.core.scheduler.cover.message_frequency_per_round must be > 0")
-  need(ds.blend.core.scheduler.delayer.maximumReleaseDelayInRounds > 0,
-    "blend.core.scheduler.delayer.maximum_release_delay_in_rounds must be > 0")
-
-  need(ds.cryptarchia.epochConfig.epochStakeDistributionStabilization > 0,
-    "cryptarchia.epoch_config.epoch_stake_distribution_stabilization must be > 0")
-  need(ds.cryptarchia.epochConfig.epochPeriodNonceBuffer > 0,
-    "cryptarchia.epoch_config.epoch_period_nonce_buffer must be > 0")
-  need(ds.cryptarchia.epochConfig.epochPeriodNonceStabilization > 0,
-    "cryptarchia.epoch_config.epoch_period_nonce_stabilization must be > 0")
-  need(ds.cryptarchia.securityParam > 0, "cryptarchia.security_param must be > 0")
-  need(ds.cryptarchia.slotActivationCoeff.num > 0,
-    "cryptarchia.slot_activation_coeff.numerator must be > 0")
-  need(ds.cryptarchia.slotActivationCoeff.den > 0,
-    "cryptarchia.slot_activation_coeff.denominator must be > 0")
-  need(
-    uint64(ds.cryptarchia.securityParam) <= uint64.high div ds.cryptarchia.slotActivationCoeff.den,
-    "cryptarchia: security_param * slot_activation_coeff denominator overflows uint64"
-  )
-  # The epoch length is computed in uint64, which wraps. A wrapped length
-  # gives wrong epoch boundaries, and an expected block count of 0 makes the
-  # PoW reward divide by 0.
-  let ec = ds.cryptarchia.epochConfig
-  need(
-    (uint64(ec.epochStakeDistributionStabilization).u256 +
-      uint64(ec.epochPeriodNonceBuffer).u256 +
-      uint64(ec.epochPeriodNonceStabilization).u256) *
-      ds.cryptarchia.epochSchedule.basePeriodLength.u256 <= high(uint64).u256,
-    "cryptarchia: epoch length in slots overflows uint64")
-  need(isSupportedLotteryF(ds.cryptarchia.slotActivationCoeff),
-    "cryptarchia.slot_activation_coeff must have pinned lottery constants")
-  need(ds.cryptarchia.learningRate.num > 0, "cryptarchia.learning_rate must be > 0")
-  need(ds.cryptarchia.learningRate.den > 0,
-    "cryptarchia.learning_rate denominator must be > 0")
-  need(ds.cryptarchia.sdpConfig.bn.inactivityPeriod >= 2,
-    "cryptarchia.sdp_config.service_params.BN.inactivity_period must be >= 2")
-  template reward: untyped = ds.cryptarchia.powReward
-  # Proof of Work, Parameters: "F < P". P - F is a divisor of the floor.
-  # https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/proof-of-work.md#parameters
-  need(reward.emaSmoothingFactor < reward.emaSmoothingPrecision,
-    "cryptarchia.pow_config.reward.ema_smoothing_factor must be < ema_smoothing_precision")
-  need(reward.shareDen > 0,
-    "cryptarchia.pow_config.reward.share_den is a divisor and must be > 0")
-  need(reward.rateDen > 0,
-    "cryptarchia.pow_config.reward.rate_den is a divisor and must be > 0")
-  need(reward.targetClaimsPerBlock > 0,
-    "cryptarchia.pow_config.reward.target_claims_per_block is a divisor and must be > 0")
-  # Proof of Work 1.1.1, Parameters, a proposed revision (logos-lips#551):
-  # "EPOCH_POW_DISTRIBUTION_RATE_NUM must be at most
-  # EPOCH_POW_DISTRIBUTION_RATE_DEN". The reward is then at most the pool.
-  # https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/proof-of-work.md#parameters
-  need(reward.rateNum <= reward.rateDen,
-    "cryptarchia.pow_config.reward.rate_num must be <= rate_den")
-  # Proof of Work 1.1.1, Reward Pool, a proposed revision (logos-lips#551):
-  # the reward per claim is computed in unsigned 128-bit integers, and the
-  # arithmetic is checked. The three factors of the divisor are uint64, so
-  # their product can need 192 bits.
-  need(
-    reward.rateDen.u256 * reward.targetClaimsPerBlock.u256 *
-      ds.cryptarchia.expectedBlocksPerEpoch.u256 <= stuint(high(UInt128), 256),
-    "cryptarchia.pow_config.reward: rate_den * target_claims_per_block * " &
-      "expected blocks per epoch must fit 128 bits")
-  # The pool takes at most the full fee, so the net fee is not negative.
-  need(reward.powShare <= reward.shareDen,
-    "cryptarchia.pow_config.reward.pow_share must be <= share_den")
-  # Proof of Work, Parameters: REWARD_TARGET_CAP is above REWARD_TARGET_FLOOR
-  # and at most p - 1.
-  let cap = reward.rewardTargetCap
-  need(cap > reward.rewardTargetFloor.u256 and cap <= Bn254POrder - 1.u256,
-    "cryptarchia.pow_config.reward.minimum_difficulty must give a cap " &
-      "above the floor and at most p - 1")
-  need(ds.network.kademliaProtocolName.len > 0, "empty network.kademlia_protocol_name")
-  need(ds.network.identifyProtocolName.len > 0, "empty network.identify_protocol_name")
-  need(ds.network.chainSyncProtocolName.len > 0, "empty network.chain_sync_protocol_name")
-  # Sub-second durations would truncate to a zero slot length; the spec pins
-  # slot length at 1 second:
-  # https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/cryptarchia-v1-protocol.md#constants
-  need(ds.time.slotDuration >= 1.seconds, "time.slot_duration must be at least 1s")
-  need(ds.mempool.pubsubTopic.len > 0, "empty mempool.pubsub_topic")
-  need(ds.cryptarchia.gossipsubProtocol.len > 0, "empty cryptarchia.gossipsub_protocol")
-  need(ds.blend.common.protocolName.len > 0, "empty blend.common.protocol_name")
-  need(ds.blend.common.protocolName.startsWith("/"), "blend.common.protocol_name must start with '/'")
-  need(ds.network.kademliaProtocolName.startsWith("/"), "network.kademlia_protocol_name must start with '/'")
-  need(ds.network.identifyProtocolName.startsWith("/"), "network.identify_protocol_name must start with '/'")
-  need(
-    ds.network.chainSyncProtocolName.startsWith("/"),
-    "network.chain_sync_protocol_name must start with '/'"
-  )
-  need(ds.mempool.pubsubTopic.startsWith("/"), "mempool.pubsub_topic must start with '/'")
-  need(ds.cryptarchia.gossipsubProtocol.startsWith("/"), "cryptarchia.gossipsub_protocol must start with '/'")
-
-  let expectedHeader = createGenesisHeader(
-      ds.cryptarchia.genesisState.validGenesisTx)
-  need(
-    ds.cryptarchia.genesisState.header == expectedHeader,
-    "cryptarchia: genesis_block.header does not match header derived from genesis mantle_tx"
-  )
-
+  # The ledger reads only era 0 until the rules across eras exist. A release
+  # that does not implement the rules of an era halts. The spec halts only
+  # for the eras from the latest immutable block to the era in force. This
+  # release refuses every schedule of more than one era.
+  # https://github.com/logos-co/logos-lips/blob/a35a3dca7bf1c7f134e3bbc8d2d057965c4bdb3d/docs/blockchain/raw/bedrock-eras.md#era-of-chain-data
+  need(ds.eras.len == 1,
+    "deployment-settings: eras: this release supports only one era")
+  for n in 0 ..< ds.eras.len:
+    ? ds.eras.validateEra(n)
+  template names: ProtocolNames = ds.protocolNames
+  for (name, value) in [
+      ("network.kademlia_protocol_name", names.kademliaProtocolName),
+      ("network.identify_protocol_name", names.identifyProtocolName),
+      ("network.chain_sync_protocol_name", names.chainSyncProtocolName),
+      ("cryptarchia.gossipsub_protocol", names.gossipsubProtocol),
+      ("mempool.pubsub_topic", names.mempoolPubsubTopic)]:
+    need(value.startsWith("/"), name & " must start with '/'")
   ok()
 
-proc loadDeploymentSettings*(deploymentSettingsFile: InputFile): Result[DeploymentSettings, string] =
+proc loadDeploymentSettings*(
+    deploymentSettingsFile: InputFile): Result[DeploymentSettings, string] =
   let
     path = string(deploymentSettingsFile)
-    textRes = readAllChars(path)
-  if textRes.isErr():
-    return err("deployment-settings: cannot read " & path & ": " & ioErrorMsg(textRes.error))
-  let
-    text = textRes.get()
-    ds = ? parseDeploymentSettings(text)
+    text = readAllChars(path).valueOr:
+      return err("deployment-settings: cannot read " & path & ": " & ioErrorMsg(error))
+    folder = if path.parentDir.len == 0: "." else: path.parentDir
+    ds = ? parseDeploymentSettings(text, folder)
   ? validateDeploymentSettings(ds)
   ok(ds)
-
-export
-  parseDeploymentSettings,
-  validateDeploymentSettings,
-  loadDeploymentSettings
 
 {.pop.}

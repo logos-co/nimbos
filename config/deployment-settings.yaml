@@ -1,52 +1,129 @@
-blend:
-  common:
-    num_blend_layers: 1
-    minimum_network_size: 2
-    protocol_name: /logos-blockchain-standalone-local/blend/1.0.0
-    data_replication_factor: 0
-  core:
-    scheduler:
-      cover:
-        message_frequency_per_round: 1.0
-      delayer:
-        maximum_release_delay_in_rounds: 1
-    activity_threshold_sensitivity: 1
+# This release reads only part of the era record. For the fields below, the
+# node uses its own fixed values. A change to one of these fields has no
+# effect on what the node does, but it changes the era digest and the fork
+# digest:
+# - cryptarchia.pow_config.blend: all fields
+# - cryptarchia: max_uncles, max_transactions, max_transactions_size,
+#   execution_market, storage_market, block_rewards, gas_profile
+# - cryptarchia.sdp_config.service_params: all service types other than bn
+# - blend: the fields that are not in the list below
+# - mempool: all fields
+# From the blend section the node reads num_blend_layers,
+# minimum_network_size, data_replication_factor, message_frequency_per_round
+# and activity_threshold_sensitivity.
+eras:
+  0: !V1
+    blend:
+      common:
+        num_blend_layers: 1
+        minimum_network_size: 2
+        network_absorption_in_rounds: 2
+        data_replication_factor: 0
+      core:
+        scheduler:
+          cover:
+            message_frequency_per_round:
+              numerator: 1
+              denominator: 1
+            replication_factor: 0
+          delayer:
+            maximum_release_delay_in_rounds: 1
+        target_peering_degree: 4
+        verification_rate_per_second: 156
+        edge_node_send_deadline_in_rounds: 1
+        core_handshake_deadline_in_rounds: 2
+        expected_deliveries_per_observation_window: 60
+        activity_threshold_sensitivity: 1
+    cryptarchia:
+      epoch_config:
+        epoch_stake_distribution_stabilization: 3
+        epoch_period_nonce_buffer: 3
+        epoch_period_nonce_stabilization: 4
+      security_param: 30
+      slot_activation_coeff:
+        numerator: 1
+        denominator: 20
+      # A ratio, from lips PR #529 (not merged):
+      # https://github.com/logos-co/logos-lips/pull/529
+      learning_rate:
+        numerator: 1
+        denominator: 2
+      uncle_reference_window_in_block: 12
+      max_uncles: 4
+      max_transactions: 1024
+      max_transactions_size: 2097152
+      pow_config:
+        blend:
+          base_difficulty: 19
+          # The spec value is 130. The node uses 512 until it reads this field.
+          target_transactions_per_block: 130
+          max_step: 2
+          damping_num: 1
+          damping_den_offset: 1
+        reward:
+          minimum_difficulty: 19
+          ema_smoothing_factor: 9
+          ema_smoothing_precision: 10
+          target_claims_per_block: 1
+          rate_num: 1
+          rate_den: 10
+          pow_share: 10
+          share_den: 100
+          slot_window: 300
+      sdp_config:
+        service_params:
+          - inactivity_period: 2
+        min_stake:
+          threshold: 1
+      execution_market:
+        max_gas_per_block: 3193460
+        fee_adjustment_rate:
+          numerator: 1
+          denominator: 8
+        ema_smoothing_factor:
+          numerator: 9
+          denominator: 10
+      storage_market:
+        max_adjustment_factor:
+          numerator: 1
+          denominator: 8
+        ema_smoothing_factor:
+          numerator: 1
+          denominator: 2
+      block_rewards:
+        stake_target: 3000000000
+        emission_factor_scale: 120000000
+        fee_average_numerator: 10512
+        max_emission_per_block:
+          numerator: 62500
+          denominator: 657
+        blend_share:
+          numerator: 6
+          denominator: 10
+      gas_profile:
+        transfer: 590
+        channel_config: 59
+        channel_inscribe: 59
+        channel_deposit: 590
+        channel_withdraw: 59
+        channel_transfer: 59
+        sdp_declare: 649
+        sdp_withdraw: 590
+        sdp_active: 590
+        leader_claim: 580
+        claim_pow_reward: 590
+    time:
+      slot_duration_in_seconds: 1
+    mempool:
+      transaction_ttl_in_seconds: 3600
+      retirement_grace_in_seconds: 600
 network:
   kademlia_protocol_name: /logos-blockchain-standalone-local/kad/1.0.0
   identify_protocol_name: /logos-blockchain-standalone-local/identify/1.0.0
   chain_sync_protocol_name: /logos-blockchain-standalone-local/chainsync/1.0.0
 cryptarchia:
-  epoch_config:
-    epoch_stake_distribution_stabilization: 3
-    epoch_period_nonce_buffer: 3
-    epoch_period_nonce_stabilization: 4
-  security_param: 30
-  uncle_reference_window_in_block: 12
-  slot_activation_coeff:
-    numerator: 1
-    denominator: 20
-  learning_rate: 0.5
-  sdp_config:
-    service_params:
-      BN:
-        inactivity_period: 2
-        epoch: 0
-    min_stake:
-      threshold: 1
-      timestamp: 0
-  pow_config:
-    reward:
-      genesis_pool: 50000000
-      minimum_difficulty: 19
-      ema_smoothing_factor: 9
-      ema_smoothing_precision: 10
-      target_claims_per_block: 1
-      rate_num: 1
-      rate_den: 10
-      pow_share: 10
-      share_den: 100
-      slot_window: 200
   gossipsub_protocol: /logos-blockchain-standalone-local/cryptarchia/1.0.0
+  genesis_pool: 50000000
   genesis_block:
     header:
       version: Bedrock
@@ -104,7 +181,5 @@ cryptarchia:
           pi_c: '0000000000000000000000000000000000000000000000000000000000000000'
         ed25519_sig: '00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000'
   faucet_pk: d2a1977db29daf6691f7ce897fe7b666ec964b1bf027814cacd1a2c141b12f10
-time:
-  slot_duration: '1.000000000'
 mempool:
   pubsub_topic: /logos-blockchain-standalone-local/mempool/1.0.0

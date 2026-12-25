@@ -17,13 +17,13 @@ import
 func fr(hex: string): FieldElement {.raises: [ValueError].} =
   frFromBytesLE(UInt256.fromHex(hex).toBytesLE).expect("below BN254 order")
 
-template checkPinnedConstants(fDen: uint64, t0Hex, t1Hex: string) =
+template checkPinnedConstants(fDen: uint32, t0Hex, t1Hex: string) =
   # At total stake 1, t₀ = ⌊T₀/1⌋ = T₀ and t₁ = p − ⌊T₁/1⌋ — directly
   # checkable against the spec-appendix hex.
   let
     pMinusT1 = Bn254POrder - UInt256.fromHex(t1Hex)
     values = lottery_constants(
-      NonNegativeRatio(num: 1, den: fDen), 1).expect("supported f")
+      Ratio(num: 1, den: fDen), 1).expect("supported f")
   check:
     values.t0 == fr(t0Hex)
     values.t1 == frFromBytesLE(pMinusT1.toBytesLE).expect("below order")
@@ -31,7 +31,7 @@ template checkPinnedConstants(fDen: uint64, t0Hex, t1Hex: string) =
 suite "zk/pol_lottery":
   test "lottery values for f = 1/30, total stake 1000":
     let values = lottery_constants(
-      NonNegativeRatio(num: 1, den: 30), 1000).expect("supported f")
+      Ratio(num: 1, den: 30), 1000).expect("supported f")
     check:
       values.t0 == fr(
         "0x6b83fe55f9383508b9bbe2d335e8e78d9c133ce0554b4f251b0ca3b6be8c")
@@ -51,6 +51,6 @@ suite "zk/pol_lottery":
       "0x104bfd09ebdd01fb0bbbf222248a8a067df6f05cf20eb1b17ec2a9284e6a0f")
 
   test "unsupported f is rejected":
-    check lottery_constants(NonNegativeRatio(num: 2, den: 30), 1000).isErr
+    check lottery_constants(Ratio(num: 2, den: 30), 1000).isErr
 
 {.pop.}

@@ -16,14 +16,15 @@
 {.used.}
 
 import
-  std/[os, strutils, tables, times],
+  std/[os, strutils, tables],
   results,
   stew/[byteutils, io2],
   stint,
   ../testutil,
   ../../logos_chain/chain/chain,
   ../../logos_chain/deployment/deployment_settings,
-  ../../logos_chain/ledger/poq_verifier
+  ../../logos_chain/ledger/poq_verifier,
+  ../deployment_test_helpers
 
 const
   testsDir = currentSourcePath.rsplit({os.DirSep, os.AltSep}, 1)[0]
@@ -31,20 +32,21 @@ const
 
 let devnetDeploymentSettings = block:
   let dsText = readAllChars(deploymentSettingsPath).expect("valid deployment settings file")
-  parseDeploymentSettings(dsText).expect("valid deployment settings")
+  parseDeploymentSettings(dsText, deploymentSettingsPath.parentDir).expect("valid deployment settings")
 
 func parseGenesis(ds: DeploymentSettings):
     tuple[validTx: ValidGenesisMantleTx, param: CryptarchiaParameter] =
   ## Genesis tx and the cryptarchia parameter it inscribes.
   let
-    validTx = ds.cryptarchia.genesisState.validGenesisTx
+    validTx = ds.genesisState.validGenesisTx
     param = cryptarchiaParameter(validTx).expect("valid cryptarchia parameter")
   (validTx, param)
 
 proc initZeroFeeChain(ds: DeploymentSettings): Chain =
   var chain = Chain.init(ds, mockVerifyLeaderProof).expect("chain init")
   chain.switchToOnline()
-  chain.slotConfig.genesisTime = uint64(getTime().toUnix() - 100)
+  let genesis = ds.eras.start_time_of_era(0)
+  chain.wallclock = proc(): WallclockSeconds = genesis + 100
   let gid = blockId(chain.genesisBlock.header)
   var s = chain.ledger.state(gid).get()
   s.feeMarket.executionBaseFee = 0
@@ -60,26 +62,25 @@ suite "chain/epoch wiring (devnet deployment settings)":
     let cfg = ledgerConfig(ds)
     check:
       # k = 30, f = 1/20 → base period 600, epoch length 6000, TSI window 3600
-      cfg.epochSchedule.basePeriodLength == 600
-      cfg.epochSchedule.epochLength == 6000
-      cfg.epochSchedule.nonceContributionPeriod == 3600
-      cfg.slotActivationCoeff == NonNegativeRatio(num: 1, den: 20)
-      cfg.learningRateFixed == 500 # fixedPoint(0.5)
+      cfg.eras.epochSchedule(0).basePeriodLength == 600
+      cfg.eras.epoch_length(0) == 6000
+      cfg.eras.epochSchedule(0).nonceContributionPeriod == 3600
       cfg.uncleWindowSlots == 240 # W = 12 blocks at f = 1/20
 
   test "ledgerConfig derives the PoW reward parameters":
     # These are the values of Proof of Work 1.1.0, Parameters: k = 2160,
     # f = 1/30, phases 3/3/4. N_b = 10 * 2160 = 21_600.
-    var spec = ds
-    spec.cryptarchia.securityParam = 2160
-    spec.cryptarchia.slotActivationCoeff = NonNegativeRatio(num: 1, den: 30)
-    spec.cryptarchia.epochConfig.epochStakeDistributionStabilization = 3
-    spec.cryptarchia.epochConfig.epochPeriodNonceBuffer = 3
-    spec.cryptarchia.epochConfig.epochPeriodNonceStabilization = 4
-    spec.cryptarchia.powReward = PowRewardSettings(
-      genesisPool: 50_000_000, minimumDifficulty: 26, emaSmoothingFactor: 9,
-      emaSmoothingPrecision: 10, targetClaimsPerBlock: 10, rateNum: 1,
-      rateDen: 200, powShare: 10, shareDen: 100, slotWindow: 300)
+    var record = ds.eras.parameters(0)
+    record.cryptarchia.securityParam = 2160
+    record.cryptarchia.slotActivationCoeff = Ratio(num: 1, den: 30)
+    record.cryptarchia.epochConfig = [3'u8, 3, 4]
+    record.cryptarchia.minimumDifficulty = 26
+    record.cryptarchia.emaSmoothingFactor = 9
+    record.cryptarchia.emaSmoothingPrecision = 10
+    record.cryptarchia.targetClaimsPerBlock = 10
+    record.cryptarchia.rateNum = 1
+    record.cryptarchia.rateDen = 200
+    let spec = ds.withRecord(record)
     # The BN254 scalar field modulus divided by 2^26, computed by hand.
     const specCap = UInt256.fromHex(
       "0xc19139cb84c680a6e14116da06056174a0cfa121e6e5c2450f87d64fc")
@@ -107,8 +108,9 @@ suite "chain/epoch wiring (devnet deployment settings)":
       state = LedgerState.fromGenesis(
         validTx, blockId(createGenesisHeader(validTx)), param.epochNonce,
         SdpRegistry.init(
-          ds.cryptarchia.sdpConfig,
-          blendRewardsParams(ds, cfg.epochSchedule.epochLength)), cfg).valueOr:
+          ds.eras.parameters(0),
+          blendRewardsParams(
+            ds.eras.parameters(0), ds.eras.epoch_length(0))), cfg).valueOr:
         check false
         return
     check:
@@ -137,12 +139,19 @@ suite "chain/epoch wiring (devnet deployment settings)":
         check false
         return
     check:
-      chain.slotConfig.genesisTime == 0x69fe6991'u64
-      chain.slotConfig.slotDurationSeconds == 1
       genesisState.latestUtxos.len == 5
       genesisState.epochs.activeEpoch.totalStake == 100201
       genesisState.epochs.nextEpoch.epoch == 1
       chain.currentWallclockSlot() > 0 # devnet genesis lies in the past
+
+  # Fails when the slot before genesis wraps to a large slot.
+  test "the wallclock slot counts from genesis, and is 0 before genesis":
+    var chain = Chain.init(ds, mockVerifyLeaderProof).expect("chain init")
+    let genesis = ds.eras.start_time_of_era(0)
+    chain.wallclock = proc(): WallclockSeconds = genesis + 10
+    check chain.currentWallclockSlot() == 10
+    chain.wallclock = proc(): WallclockSeconds = genesis - 10
+    check chain.currentWallclockSlot() == 0
 
   test "tryApplyBlock ingests a child of genesis end-to-end":
     var chain = Chain.init(ds, mockVerifyLeaderProof).valueOr:
@@ -294,8 +303,9 @@ suite "chain/epoch wiring (devnet deployment settings)":
       h3 in chain.mempool # in graceCache
 
   test "tryApplyBlock prunes orphaned fork states from localTree and ledger upon finalization":
-    var dsSmallSec = ds
-    dsSmallSec.cryptarchia.securityParam = 2
+    var record = ds.eras.parameters(0)
+    record.cryptarchia.securityParam = 2
+    let dsSmallSec = ds.withRecord(record)
     var chain = initZeroFeeChain(dsSmallSec)
     let
       gid = blockId(chain.genesisBlock.header)
@@ -342,8 +352,9 @@ suite "chain/epoch wiring (devnet deployment settings)":
 
   test "selectTxsForProposal automatically advances epochs across boundaries":
     var chain = initZeroFeeChain(ds)
-    # Set genesis in the past so slot 6500 is within current wallclock
-    chain.slotConfig.genesisTime = uint64(getTime().toUnix() - 7000)
+    # The wallclock is at slot 7000, so slot 6500 is not in the future.
+    let genesis = ds.eras.start_time_of_era(0)
+    chain.wallclock = proc(): WallclockSeconds = genesis + 7000
 
     let
       gid = blockId(chain.genesisBlock.header)

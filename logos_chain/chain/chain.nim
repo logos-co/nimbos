@@ -16,7 +16,7 @@ import
   ../core/types,
   ../consensus/[clock, consensus_state],
   ../deployment/deployment_settings,
-  ../ledger/[ledger, stake_inference],
+  ../ledger/ledger,
   ../mempool,
   ./[block_store, block_validation, genesis, orphan_pool, proposal, uncle_validation]
 
@@ -33,7 +33,7 @@ type
     consensus*: ConsensusState
     ledger*: Ledger[BlockId]
     mempool*: Mempool
-    slotConfig*: SlotConfig
+    wallclock*: WallclockFn ## the time that gives the wallclock slot
     orphanPool*: OrphanPool
 
   BlockApplyErrorKind* {.pure.} = enum
@@ -82,43 +82,41 @@ func isRecoverable*(kind: BlockApplyErrorKind): bool =
     false
 
 func ledgerConfig*(settings: DeploymentSettings): LedgerConfig =
-  ## Epoch-machinery configuration from validated deployment settings
-  ## (schedule arithmetic requires positive `security_param`, phases, `f`).
+  ## Ledger configuration from validated deployment settings, from era 0.
+  # The ledger reads only era 0 until the rules across eras exist. The
+  # loader refuses a schedule of more than one era.
   let
-    c = settings.cryptarchia
-    reward = c.powReward
+    c = settings.eras.parameters(0).cryptarchia
+    f = c.slotActivationCoeff
     # Each supported `f` is 1 / den. So N_b is the phase sum times
     # `security_param`, which is 3 or more, and the reward divisor is not zero.
-    expectedBlocksPerEpoch = c.expectedBlocksPerEpoch
+    expectedBlocksPerEpoch = settings.eras.expectedBlocksPerEpoch(0)
   LedgerConfig(
-    epochSchedule: c.epochSchedule,
-    slotActivationCoeff: c.slotActivationCoeff,
-    learningRateFixed: fixedPoint(c.learningRate),
-    faucetPk: Opt.some(c.genesisState.faucetZkPublicKey),
-    uncleWindowSlots:
-      slotsForBlocks(uint64(c.uncleReferenceWindowInBlock), c.slotActivationCoeff),
+    eras: settings.eras,
+    faucetPk: Opt.some(settings.genesisState.faucetZkPublicKey),
+    uncleWindowSlots: slotsForBlocks(uint64(c.uncleReferenceWindowInBlock), f),
     pow: PowRewardConfig(
-      genesisPool: reward.genesisPool,
-      rateNum: reward.rateNum,
+      genesisPool: settings.genesisPool,
+      rateNum: c.rateNum,
       # Config load guarantees that the product fits 128 bits.
-      rateDenominator: reward.rateDen.u128 * reward.targetClaimsPerBlock.u128 *
+      rateDenominator: c.rateDen.u128 * c.targetClaimsPerBlock.u128 *
         expectedBlocksPerEpoch.u128,
-      powShare: reward.powShare,
-      shareDen: reward.shareDen,
-      rewardTargetCap: reward.rewardTargetCap,
-      rewardTargetFloor: stuint(reward.rewardTargetFloor, 512),
-      emaSmoothingFactor: stuint(reward.emaSmoothingFactor, 512),
-      emaSmoothingPrecision: stuint(reward.emaSmoothingPrecision, 512),
-      targetClaimsPerBlock: stuint(reward.targetClaimsPerBlock, 512),
-      window: reward.slotWindow))
+      powShare: c.powShare,
+      shareDen: c.shareDen,
+      rewardTargetCap: c.rewardTargetCap,
+      rewardTargetFloor: stuint(c.rewardTargetFloor, 512),
+      emaSmoothingFactor: stuint(c.emaSmoothingFactor, 512),
+      emaSmoothingPrecision: stuint(c.emaSmoothingPrecision, 512),
+      targetClaimsPerBlock: stuint(c.targetClaimsPerBlock, 512),
+      window: c.slotWindow))
 
 func init*(
     T: type Chain,
     genesisBlock: ValidBlock,
     ledger: Ledger[BlockId],
-    slotConfig: SlotConfig,
     densitySlotWindow: uint64,
     securityParam: uint64 = DefaultSecurityParam,
+    wallclock: WallclockFn = nowWallclockSeconds,
 ): T =
   let secParam = max(securityParam, DefaultSecurityParam)
   T(
@@ -132,7 +130,7 @@ func init*(
     ),
     ledger: ledger,
     mempool: Mempool.init(maxMempoolCapacity(secParam)),
-    slotConfig: slotConfig,
+    wallclock: wallclock,
     orphanPool: OrphanPool(),
   )
 
@@ -143,19 +141,19 @@ proc init*(
     poqVerifier: ProofOfQuotaVerifier = verifyProofOfQuota,
 ): Result[T, string] =
   let
-    validGenesisTx = settings.cryptarchia.genesisState.validGenesisTx
+    validGenesisTx = settings.genesisState.validGenesisTx
     param = cryptarchiaParameter(validGenesisTx).valueOr:
       return err("chain: " & $error)
     genesisBlock = createGenesisBlock(validGenesisTx)
   # A stale body_root in the settings file must fail at start-up, not later.
-  if genesisBlock.header != settings.cryptarchia.genesisState.header:
+  if genesisBlock.header != settings.genesisState.header:
     return err(
       "chain: genesis header in deployment settings does not match the genesis transaction")
   let
     cfg = ledgerConfig(settings)
+    record = settings.eras.parameters(0)
     sdp = SdpRegistry.init(
-      settings.cryptarchia.sdpConfig,
-      blendRewardsParams(settings, cfg.epochSchedule.epochLength))
+      record, blendRewardsParams(record, settings.eras.epoch_length(0)))
     genesisState = LedgerState.fromGenesis(
         validGenesisTx, blockId(genesisBlock.header), param.epochNonce, sdp,
         cfg).valueOr:
@@ -165,15 +163,14 @@ proc init*(
     Ledger[BlockId].init(
       blockId(genesisBlock.header), genesisState, cfg, leaderProofVerifier,
       poqVerifier),
-    SlotConfig(
-      genesisTime: param.genesisTime,
-      slotDurationSeconds: uint64(settings.time.slotDuration.seconds)),
-    securityParam = uint64(settings.cryptarchia.securityParam),
-    densitySlotWindow = cfg.epochSchedule.basePeriodLength div 4))
+    securityParam = uint64(record.cryptarchia.securityParam),
+    densitySlotWindow =
+      record.cryptarchia.epochSchedule.basePeriodLength div 4))
 
 proc currentWallclockSlot*(chain: Chain): SlotNumber =
-  ## Slot containing the current system time.
-  wallclockSlot(nowWallclockSeconds(), chain.slotConfig)
+  ## Slot containing the current time. Slot 0 before genesis.
+  # The spec defines `slot_of_time` only from genesis on.
+  chain.ledger.config.eras.slot_of_time(chain.wallclock()).get(0)
 
 proc readdBranchTxs(chain: var Chain, fromId, toId: BlockId) =
   # TODO: In Bootstrap mode, reorganizations can span deep forks (potentially back to genesis /

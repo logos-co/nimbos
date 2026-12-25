@@ -13,7 +13,7 @@ import
   ../../logos_chain/ledger/epoch_state,
   ./test_helpers
 
-const mainnetF = NonNegativeRatio(num: 1, den: 30)
+const mainnetF = Ratio(num: 1, den: 30)
 
 suite "ledger/epoch_state":
   test "genesis ctor seeds nonce, root, stake and lottery":
@@ -29,7 +29,7 @@ suite "ledger/epoch_state":
 
   test "genesis ctor rejects an unsupported f":
     check genesisEpochState(
-      0, fe(7), fe(9), 1000, NonNegativeRatio(num: 2, den: 30)).isErr
+      0, fe(7), fe(9), 1000, Ratio(num: 2, den: 30)).isErr
 
   test "nonce chain is deterministic and input-sensitive":
     let base = accumulateNonce(fe(1), fe(2), 5)
@@ -55,9 +55,9 @@ suite "ledger/epoch_state":
       "supported f")
     state.epoch = 2
     let
-      chasedEarly = state.updateFromLedger(fe(11), fe(22), 99, testSchedule)
-      chasedMid = state.updateFromLedger(fe(11), fe(22), 159, testSchedule)
-      frozen = state.updateFromLedger(fe(11), fe(22), 160, testSchedule)
+      chasedEarly = state.updateFromLedger(fe(11), fe(22), 99, testLedgerConfig.eras)
+      chasedMid = state.updateFromLedger(fe(11), fe(22), 159, testLedgerConfig.eras)
+      frozen = state.updateFromLedger(fe(11), fe(22), 160, testLedgerConfig.eras)
     check:
       chasedEarly.nonce == fe(11) # before both snapshots: chase both
       chasedEarly.agedUtxoRoot == fe(22)
@@ -69,7 +69,8 @@ suite "ledger/epoch_state":
   test "epoch 1 aged root never chases (snapshot is slot 0)":
     let state = genesisEpochState(1, fe(1), fe(9), 1000, mainnetF).expect(
       "supported f")
-    let updated = state.updateFromLedger(fe(11), fe(22), 5, testSchedule)
+    let updated = state.updateFromLedger(
+      fe(11), fe(22), 5, testLedgerConfig.eras)
     check:
       updated.agedUtxoRoot == fe(9) # genesis root stays
       updated.nonce == fe(11) # nonce chases until slot 60
@@ -113,5 +114,23 @@ suite "ledger/epoch_state":
         "epoch 2").previousNonce == n1
       t2.advanceEpochs(305, fe(9), testLedgerConfig).expect(
         "epoch 3").previousNonce == n2
+
+  # Fails when the learning rate does not come from the era of the next
+  # epoch.
+  test "the inference after epoch 1 uses the learning rate of era 1":
+    # f = 1/10 and the period of era 0 is 60 slots, so 6 blocks are expected.
+    # Epoch 0 has 6 blocks, so the estimate stays 1000. Epoch 1 has 3 blocks.
+    # With the learning rate 1/2 of epoch 2 the estimate is
+    # 1000 · (60 + 10 · 3) / 120 = 750. The rate 1 of era 0 gives 500.
+    var cfg = testLedgerConfig
+    cfg.eras = twoEras()
+    var t = genesisEpochTracker(fe(7), fe(9), 1000, cfg).expect("supported f")
+    for slot in [10'u64, 20, 30, 40, 50, 55, 110, 120, 130]:
+      t = t.advanceEpochs(slot, fe(9), cfg).expect("later slot").recordBlock(
+        slot, fe(3), [])
+    check:
+      t.activeEpoch.totalStake == 1000
+      t.advanceEpochs(200, fe(9), cfg).expect(
+        "epoch 2").activeEpoch.totalStake == 750
 
 {.pop.}

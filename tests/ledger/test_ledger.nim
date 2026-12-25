@@ -605,7 +605,7 @@ suite "ledger — sdp withdrawal through the epoch boundary":
       )
     var s = LedgerState.fromUtxos(
       [noteA, noteB], default(FieldElement),
-      SdpRegistry.init(testSdpConfig(), testBlendLotteryParams),
+      SdpRegistry.init(testSdpRecord(), testBlendLotteryParams),
       testLedgerConfig).expect("seed")
     let
       declIdA = installTestDeclaration(s.sdp, declarationA, epoch = 0)

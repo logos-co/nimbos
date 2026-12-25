@@ -62,7 +62,7 @@ let
     signedMantleTxFromDevnetFixture(text).expect("valid mantle tx fixture")
   devnetDeploymentSettings = block:
     let text = readAllChars(deploymentSettingsPath).expect("valid deployment settings file")
-    parseDeploymentSettings(text).expect("valid deployment settings")
+    parseDeploymentSettings(text, deploymentSettingsPath.parentDir).expect("valid deployment settings")
 
 suite "devnet genesis mantle_tx body root":
   test "genesis fixture single-tx body root matches deployment header.body_root":
@@ -70,7 +70,7 @@ suite "devnet genesis mantle_tx body root":
       smt = devnetFixtureSmt
       ds = devnetDeploymentSettings
       smtHash = mantleTxHash(smt.tx).get
-      gstate = ds.cryptarchia.genesisState
+      gstate = ds.genesisState
       smtFromDeployment = gstate.validGenesisTx
       smtDeploymentHash = mantleTxHash(smtFromDeployment.tx).get
       txRoot = merkle_root([smtHash])
@@ -86,7 +86,7 @@ suite "devnet genesis mantle_tx body root":
   test "deployment genesis block id matches devnet header preimage":
     let
       ds = devnetDeploymentSettings
-      validGenesisTx = ds.cryptarchia.genesisState.validGenesisTx
+      validGenesisTx = ds.genesisState.validGenesisTx
       gb = createGenesisBlock(validGenesisTx)
     check:
       toHex(gb.header.bodyRoot) == expectedDevnetGenesisBodyRoot
