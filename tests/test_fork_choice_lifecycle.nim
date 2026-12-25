@@ -11,16 +11,16 @@
 import
   chronos/unittest2/asynctests,
   results,
+  ./db/mem_kvstore,
   ./logos_chain/sync/helpers,
   ../logos_chain/conf,
   ../logos_chain/fork_choice_lifecycle,
   ../logos_chain/chain/block_processor,
-  ../logos_chain/consensus/[clock, consensus_state],
-  ../logos_chain/node_state
+  ../logos_chain/consensus/[clock, consensus_state]
 import ./testutil except fail
 
 suite "fork_choice_lifecycle":
-  test "restart selects startup rule from saved state, grace period, and tree LIB":
+  test "restart selects startup rule from the last online time, grace period, and stored LIB":
     let
       genesisBlk = testGenesisBlock()
       gid = blockId(genesisBlk.header)
@@ -30,41 +30,42 @@ suite "fork_choice_lifecycle":
       nowUnix = nowWallclockSeconds()
       graceSecs = uint64(OfflineGracePeriodDuration.seconds)
 
-    proc makeLoadedProcessor(): BlockProcessor =
-      var chain = initTestChain(genesisBlk, securityParam = 1'u64)
-      doAssert chain.tryApplyBlock(b1).isOk
-      doAssert chain.tryApplyBlock(b2).isOk
-      BlockProcessor.new(chain)
+    proc restart(
+        blocks: openArray[Block], lastOnline: Opt[uint64]): BlockProcessor =
+      # A node that applied `blocks` with the Online rule, stopped, and did
+      # the start-up replay on the same store.
+      let kv = memKvStore()
+      var stopped = initTestChain(genesisBlk, securityParam = 1'u64, kv = kv)
+      stopped.switchToOnline()
+      for blk in blocks:
+        doAssert stopped.tryApplyBlock(blk).isOk
+      if lastOnline.isSome:
+        stopped.db.putLastOnline(lastOnline.get)
+      BlockProcessor.new(restoredChain(genesisBlk, kv, securityParam = 1'u64))
 
+    # 1. No last online time -> Bootstrap
+    let bpCold = restart([b1, b2], Opt.none(uint64))
+    discard ForkChoiceLifecycle.init(bpCold, nowUnix)
+    check bpCold.consensus.forkChoiceRule == ForkChoiceRule.Bootstrap
+
+    # 2. In the 20m grace period, LIB above genesis -> Online, gated until onIbdComplete
+    let bpGrace = restart([b1, b2], Opt.some(nowUnix - 60))
+    check bpGrace.consensus.forkChoiceRule == ForkChoiceRule.Bootstrap
+    let lcGrace = ForkChoiceLifecycle.init(bpGrace, nowUnix)
+    check:
+      bpGrace.consensus.forkChoiceRule == ForkChoiceRule.Online
+      bpGrace.consensus.latestImmutable.id == id1
+      not lcGrace.canProposeBlocks
+    lcGrace.onIbdComplete()
+    check lcGrace.canProposeBlocks
+
+    # 3. Last online time later than the start-up time (the clock went back) -> Bootstrap
+    let bpSkew = restart([b1, b2], Opt.some(nowUnix + 300))
+    discard ForkChoiceLifecycle.init(bpSkew, nowUnix)
+    check bpSkew.consensus.forkChoiceRule == ForkChoiceRule.Bootstrap
+
+    # 4. Explicit --bootstrap CLI flag overrides a restart in the grace period -> Bootstrap
     withTempDir(tmpDir, "test_lifecycle_restart"):
-      # 1. Fresh dataDir (no saved state) -> Bootstrap
-      let
-        bpCold = BlockProcessor.new(initTestChain(genesisBlk))
-        lcCold = ForkChoiceLifecycle.init(bpCold, tmpDir)
-      check:
-        not lcCold.canProposeBlocks
-        bpCold.consensus.forkChoiceRule == ForkChoiceRule.Bootstrap
-
-      # 2. Within 20m grace + matching non-genesis LIB in tree -> Online, gated until onIbdComplete
-      let bpGrace = makeLoadedProcessor()
-      check:
-        bpGrace.consensus.forkChoiceRule == ForkChoiceRule.Bootstrap
-        saveNodeState(tmpDir, nowUnix - 60, id1).isOk
-      let lcGrace = ForkChoiceLifecycle.init(bpGrace, tmpDir)
-      check:
-        bpGrace.consensus.forkChoiceRule == ForkChoiceRule.Online
-        bpGrace.consensus.latestImmutable.id == id1
-        not lcGrace.canProposeBlocks
-      lcGrace.onIbdComplete()
-      check lcGrace.canProposeBlocks
-
-      # 3. Future timestamp (clock skew) -> Online
-      let bpSkew = makeLoadedProcessor()
-      check saveNodeState(tmpDir, nowUnix + 300, id1).isOk
-      discard ForkChoiceLifecycle.init(bpSkew, tmpDir)
-      check bpSkew.consensus.forkChoiceRule == ForkChoiceRule.Online
-
-      # 4. Explicit --bootstrap CLI flag overrides within-grace state -> Bootstrap
       let
         defaultConf = LBNodeConf.loadWithBanners(
           "", "", [], environment = ["--circuits-dir=" & tmpDir]
@@ -72,81 +73,68 @@ suite "fork_choice_lifecycle":
         bootstrapConf = LBNodeConf.loadWithBanners(
           "", "", [], environment = ["--circuits-dir=" & tmpDir, "--bootstrap"]
         ).get
-        bpExplicit = makeLoadedProcessor()
+        bpExplicit = restart([b1, b2], Opt.some(nowUnix - 60))
       check:
         not defaultConf.bootstrap
         bootstrapConf.bootstrap
-        saveNodeState(tmpDir, nowUnix, id1).isOk
       discard ForkChoiceLifecycle.init(
-        bpExplicit, tmpDir, explicitBootstrap = bootstrapConf.bootstrap
+        bpExplicit, nowUnix, explicitBootstrap = bootstrapConf.bootstrap
       )
       check bpExplicit.consensus.forkChoiceRule == ForkChoiceRule.Bootstrap
 
-      # 5. Offline longer than 20m -> Bootstrap
-      let bpStale = makeLoadedProcessor()
-      check saveNodeState(tmpDir, nowUnix - graceSecs - 10, id1).isOk
-      discard ForkChoiceLifecycle.init(bpStale, tmpDir)
-      check bpStale.consensus.forkChoiceRule == ForkChoiceRule.Bootstrap
+    # 5. Offline longer than 20m -> Bootstrap, and the LIB stays at the stored LIB
+    let bpStale = restart([b1, b2], Opt.some(nowUnix - graceSecs - 10))
+    discard ForkChoiceLifecycle.init(bpStale, nowUnix)
+    check:
+      bpStale.consensus.forkChoiceRule == ForkChoiceRule.Bootstrap
+      bpStale.consensus.latestImmutable.id == id1
 
-      # 6. Saved LIB at genesis -> Bootstrap
-      let bpGenLib = makeLoadedProcessor()
-      check saveNodeState(tmpDir, nowUnix, gid).isOk
-      discard ForkChoiceLifecycle.init(bpGenLib, tmpDir)
-      check bpGenLib.consensus.forkChoiceRule == ForkChoiceRule.Bootstrap
-
-      # 7. Saved non-genesis LIB absent from in-memory genesis tree -> Bootstrap
-      let bpReset = BlockProcessor.new(initTestChain(genesisBlk))
-      check saveNodeState(tmpDir, nowUnix, id1).isOk
-      discard ForkChoiceLifecycle.init(bpReset, tmpDir)
-      check bpReset.consensus.forkChoiceRule == ForkChoiceRule.Bootstrap
+    # 6. LIB at genesis (one block, `securityParam = 1`) -> Bootstrap
+    let bpGenLib = restart([b1], Opt.some(nowUnix - 60))
+    discard ForkChoiceLifecycle.init(bpGenLib, nowUnix)
+    check:
+      bpGenLib.consensus.latestImmutable.id == gid
+      bpGenLib.consensus.forkChoiceRule == ForkChoiceRule.Bootstrap
 
   asyncTest "onIbdComplete with non-zero duration transitions after timer expires":
     let
-      genesisBlk = testGenesisBlock()
-      chain = initTestChain(genesisBlk)
-    withTempDir(tmpDir, "test_lifecycle_timer"):
-      let
-        bp = BlockProcessor.new(chain)
-        lifecycle = ForkChoiceLifecycle.init(bp, tmpDir, prolongedBootstrapDuration = chronos.milliseconds(50))
+      bp = BlockProcessor.new(initTestChain(testGenesisBlock()))
+      lifecycle = ForkChoiceLifecycle.init(
+        bp, nowWallclockSeconds(), prolongedBootstrapDuration = chronos.milliseconds(50))
 
-      check:
-        bp.consensus.forkChoiceRule == ForkChoiceRule.Bootstrap
-        not lifecycle.canProposeBlocks
-      lifecycle.onIbdComplete()
+    check:
+      bp.consensus.forkChoiceRule == ForkChoiceRule.Bootstrap
+      not lifecycle.canProposeBlocks
+    lifecycle.onIbdComplete()
 
-      # Before duration expires, still in Bootstrap
-      check:
-        bp.consensus.forkChoiceRule == ForkChoiceRule.Bootstrap
-        not lifecycle.canProposeBlocks
-        loadNodeState(tmpDir).isNone
-        waitUntil(lifecycle.canProposeBlocks, timeout = chronos.seconds(1))
+    # Before duration expires, still in Bootstrap
+    check:
+      bp.consensus.forkChoiceRule == ForkChoiceRule.Bootstrap
+      not lifecycle.canProposeBlocks
+      bp.db.lastOnline().isNone
+      waitUntil(lifecycle.canProposeBlocks, timeout = chronos.seconds(1))
 
-      let saved = loadNodeState(tmpDir).get
-      check:
-        bp.consensus.forkChoiceRule == ForkChoiceRule.Online
-        saved.libBlockId == bp.consensus.latestImmutable.id
-      await lifecycle.stop()
+    check:
+      bp.consensus.forkChoiceRule == ForkChoiceRule.Online
+      bp.db.lastOnline().isSome
+    await lifecycle.stop()
 
   asyncTest "start and stop manages heartbeat and prolonged bootstrap timers safely in Bootstrap mode":
     let
-      genesisBlk = testGenesisBlock()
-      chain = initTestChain(genesisBlk)
-    withTempDir(tmpDir, "test_lifecycle_stop"):
-      let
-        bp = BlockProcessor.new(chain)
-        lifecycle = ForkChoiceLifecycle.init(bp, tmpDir)
-      lifecycle.start()
-      check not lifecycle.canProposeBlocks
+      bp = BlockProcessor.new(initTestChain(testGenesisBlock()))
+      lifecycle = ForkChoiceLifecycle.init(bp, nowWallclockSeconds())
+    lifecycle.start()
+    check not lifecycle.canProposeBlocks
 
-      lifecycle.onIbdComplete()
-      check not lifecycle.canProposeBlocks
+    lifecycle.onIbdComplete()
+    check not lifecycle.canProposeBlocks
 
-      await lifecycle.stop()
-      check:
-        # Processor remains in Bootstrap because timer was cancelled before expiry
-        bp.consensus.forkChoiceRule == ForkChoiceRule.Bootstrap
-        not lifecycle.canProposeBlocks
-        # Persist in Bootstrap mode does not write state
-        loadNodeState(tmpDir).isNone
+    await lifecycle.stop()
+    check:
+      # Processor remains in Bootstrap because timer was cancelled before expiry
+      bp.consensus.forkChoiceRule == ForkChoiceRule.Bootstrap
+      not lifecycle.canProposeBlocks
+      # Persist in Bootstrap mode does not write the last online time
+      bp.db.lastOnline().isNone
 
 {.pop.}

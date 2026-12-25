@@ -15,6 +15,7 @@ import
   ../../logos_chain/core/mantle/tx_hashing,
   ../../logos_chain/chain/chain,
   ../../logos_chain/deployment/deployment_settings,
+  ../db/mem_kvstore,
   ../testutil
 
 const
@@ -43,7 +44,7 @@ suite "chain/genesis":
       ds = devnetDeploymentSettings
       gstate = ds.cryptarchia.genesisState
       genesisTx = gstate.validGenesisTx
-      testChain = Chain.init(ds).valueOr:
+      testChain = Chain.init(memKvStore(), ds).valueOr:
         fail "Chain.init: " & $error
       gb = testChain.genesisBlock
 

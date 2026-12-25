@@ -21,13 +21,13 @@ import
 from ../core/mantle/tx_validation import
   StatelessLedgerError, ValidSignedMantleTx, ValidGenesisMantleTx,
   hasHeavyZkProof, validateMantleTxStateless, hashed, byteLen,
-  AnyHashedSignedMantleTx
+  AnyHashedSignedMantleTx, validTxFromStore
 export StatelessLedgerError
 
 from ../core/types import
   Block, BlockTxs, Proposal, body_root, ExpectedBedrockVersion,
   MaxBlockSize, MaxUncles, asSeq, len, header, BlockId, blockId,
-  Header, UncleHeaders, encode, MaxBlockTxs,
+  Header, UncleHeaders, encode, decodeAt, MaxBlockTxs, BlockWireConfig,
   createGenesisHeader, verify_signature
 from ../core/mantle/tx_hashing import
   HashedSignedMantleTx, byteLen, signedTx
@@ -87,6 +87,7 @@ template uncleHeaders*(b: AdmittedBlock): UncleHeaders = b.uncleHeaders
 template header*(blk: ValidBlock): Header = blk.header
 template signature*(blk: ValidBlock): Ed25519Signature = blk.signature
 template txs*(blk: ValidBlock): seq[ValidSignedMantleTx] = blk.txs
+template uncleHeaders*(blk: ValidBlock): UncleHeaders = blk.uncleHeaders
 
 func txBytesLen[T: AnyHashedSignedMantleTx](txs: openArray[T]): int =
   var total = 0
@@ -96,6 +97,9 @@ func txBytesLen[T: AnyHashedSignedMantleTx](txs: openArray[T]): int =
 
 func bodyMatchesHeader*(blk: Block): bool =
   body_root(blk.uncleHeaders.asSeq, blk.txs.asSeq) == blk.header.bodyRoot
+
+func bodyMatchesHeader*(blk: ValidBlock): bool =
+  body_root(blk.uncleHeaders.asSeq, blk.txs) == blk.header.bodyRoot
 
 func headerRulesHold*(header: Header): bool =
   ## The header rules that need no chain state.
@@ -217,24 +221,32 @@ func admitProposal*(
     validTxs: move(validTxs),
   ))
 
+proc stateAfterHeader*(
+    header: Header,
+    uncleHeaders: UncleHeaders,
+    ledger: Ledger[BlockId],
+    verifyProof: LeaderProofVerifier,
+): Result[LedgerState, LedgerError] =
+  ## The state of the parent of `header` after the header applies.
+  let parentState = ledger.state(header.parentBlock).valueOr:
+    return err(LedgerError.ParentNotFound)
+  # The ledger records the uncle slots in the block density.
+  parentState.tryApplyHeader(
+    header.slot,
+    header.proofOfLeadership,
+    uncleHeaders.asSeq.mapIt(it.header.slot),
+    ledger.config,
+    verifyProof,
+  )
+
 proc validatePol*(
     blk: AdmittedBlock,
     ledger: Ledger[BlockId],
 ): Result[LedgerState, BlockValidationError] =
   ## Tier 3a: verifies the PoL of `blk` against its parent state and returns
   ## the state after the header.
-  let parentState = ledger.state(blk.header.parentBlock).valueOr:
-    return err(BlockValidationError(
-      kind: BlockValidationErrorKind.HeaderRejected,
-      ledgerError: LedgerError.ParentNotFound,
-    ))
-
-  var afterHeader = parentState.tryApplyHeader(
-    blk.header.slot,
-    blk.header.proofOfLeadership,
-    blk.uncleHeaders.asSeq.mapIt(it.header.slot),
-    ledger.config,
-    ledger.leaderProofVerifier,
+  var afterHeader = stateAfterHeader(
+    blk.header, blk.uncleHeaders, ledger, ledger.leaderProofVerifier
   ).valueOr:
     return err(BlockValidationError(
       kind: BlockValidationErrorKind.HeaderRejected,
@@ -323,9 +335,10 @@ func createGenesisBlock*(validGenesisTx: ValidGenesisMantleTx): ValidBlock =
 # 1. Wire compatibility: `ValidBlock` contains `seq[ValidSignedMantleTx]`, which hold
 #    precomputed transaction hashes in memory. Encoding emits only `vtx.signedTx`, producing
 #    identical wire bytes to `Block`.
-# 2. Typestate safety: `ValidBlock` is strictly an outgoing/verified representation and
-#    must not provide a deserializer (`decode`), ensuring untrusted wire bytes always decode
-#    into `Block` and pass full validation before becoming `ValidBlock`.
+# 2. Typestate safety: `ValidBlock` must not have a decoder for bytes from the network.
+#    Untrusted wire bytes always decode into `Block` and pass full validation before they
+#    become a `ValidBlock`. `decodeStoredBlock` is only for bytes that this node stored
+#    after validation.
 proc encode*(
     stream: OutputStreamHandle,
     blk: ValidBlock,
@@ -337,6 +350,30 @@ proc encode*(
   encodeLength(stream, blk.txs.len.uint64, config)
   for vtx in blk.txs:
     encode(stream, vtx.hashed, config)
+
+proc encodeStoredBlock*(blk: ValidBlock): seq[byte] =
+  ## Bytes of `blk` for the block store.
+  try:
+    encode(blk, BlockWireConfig)
+  except BincodeError:
+    # `admitBlock` and `admitProposal` bound the uncles, the transaction count
+    # and the transaction bytes. Thus a validated block is in the wire limits.
+    raiseAssert "a validated block exceeds the block wire limits"
+
+func decodeStoredBlock*(bytes: openArray[byte]): Opt[ValidBlock] =
+  ## Reads a block that this node validated before it stored it.
+  # No validation runs here. Bytes from the network must not come to this func.
+  let blk =
+    try:
+      decode(bytes, Block, BlockWireConfig)
+    except BincodeError:
+      return Opt.none(ValidBlock)
+  Opt.some(ValidBlock(
+    header: blk.header,
+    signature: blk.signature,
+    uncleHeaders: blk.uncleHeaders,
+    txs: blk.txs.asSeq.mapIt(validTxFromStore(it)),
+  ))
 
 when defined(unittest) or defined(test):
   template validTxs*(b: AdmittedBlock): seq[ValidSignedMantleTx] = b.validTxs
