@@ -21,8 +21,11 @@ export chain
 logScope:
   topics = "block_processor"
 
-const IdleTimeout = 10.milliseconds
-  ## Upper bound on the wait for an idle event loop between two blocks.
+const
+  IdleTimeout = 10.milliseconds
+    ## Upper bound on the wait for an idle event loop between two blocks.
+  DefaultMaxBlockQueueSize = 256
+    ## Upper bound on queued incoming blocks in `blockQueue`.
 
 type
   InFlightKey = Hash32
@@ -41,12 +44,16 @@ type
     case kind: BlockEntryKind
     of BlockEntryKind.SyncIncoming:
       blk: Block
-    of BlockEntryKind.GossipIncoming, BlockEntryKind.PromotedOrphan:
+    of BlockEntryKind.GossipIncoming:
       admittedBlk: AdmittedBlock
+      headerState: Opt[LedgerState]
+    of BlockEntryKind.PromotedOrphan:
+      promotedBlk: AdmittedBlock
 
   BlockProcessor* = ref object
     chain: Chain
     blockQueue: AsyncQueue[BlockEntry]
+    maxQueueSize: int
     inFlight: Table[InFlightKey, BlockEntry]
     loopFut: Future[void].Raising([CancelledError])
     orphanEvent*: AsyncEvent
@@ -67,10 +74,16 @@ template inFlightKey*(id: BlockId, sig: Ed25519Signature): InFlightKey =
     res[i] = id[i] xor sig.data[i] xor sig.data[32 + i]
   res
 
-func new*(T: type BlockProcessor, chain: sink Chain): T =
+func new*(
+    T: type BlockProcessor,
+    chain: sink Chain,
+    maxQueueSize: int = DefaultMaxBlockQueueSize,
+): T =
+  doAssert maxQueueSize > 0
   T(
     chain: chain,
     blockQueue: newAsyncQueue[BlockEntry](),
+    maxQueueSize: maxQueueSize,
     orphanEvent: newAsyncEvent(),
   )
 
@@ -100,6 +113,12 @@ proc switchToOnline*(bp: BlockProcessor) =
 func running*(bp: BlockProcessor): bool =
   bp.loopFut != nil and not bp.loopFut.finished
 
+func queueLen*(bp: BlockProcessor): int =
+  bp.blockQueue.len
+
+func isQueueFull*(bp: BlockProcessor): bool =
+  bp.blockQueue.len >= bp.maxQueueSize
+
 func checkDeduplication*(
     bp: BlockProcessor, id: BlockId, sig: Ed25519Signature
 ): Result[void, BlockApplyErrorKind] =
@@ -121,6 +140,10 @@ proc enqueueIncoming(
   let resfut = BlockApplyFuture.init("BlockProcessor.addBlock")
   if not bp.running:
     resfut.cancelSoon()
+    return resfut
+
+  if bp.isQueueFull:
+    resfut.complete(BlockApplyResult.err(BlockApplyError(kind: BlockApplyErrorKind.QueueFull)))
     return resfut
 
   bp.checkDeduplication(id, sig).isOkOr:
@@ -159,13 +182,18 @@ proc addProposalBlock*(
     bp: BlockProcessor,
     admittedBlk: AdmittedBlock,
     id: BlockId,
+    headerState: Opt[LedgerState],
 ): BlockApplyFuture =
   ## Queue a proposal from gossip that `admitProposal` admitted. The future completes with the
   ## apply result, or is cancelled when the loop is not running. Cancelling it does not dequeue
   ## the proposal.
   let sig = admittedBlk.signature
   bp.enqueueIncoming(
-    BlockEntry(kind: BlockEntryKind.GossipIncoming, admittedBlk: admittedBlk),
+    BlockEntry(
+      kind: BlockEntryKind.GossipIncoming,
+      admittedBlk: admittedBlk,
+      headerState: headerState,
+    ),
     id, sig,
   )
 
@@ -184,7 +212,7 @@ proc enqueueOrphanBlock(bp: BlockProcessor, child: AdmittedBlock) =
   let entry = BlockEntry(
     kind: BlockEntryKind.PromotedOrphan,
     queueTick: Moment.now(),
-    admittedBlk: child,
+    promotedBlk: child,
     resfut: stolenResfut,
   )
   bp.inFlight[key] = entry
@@ -202,9 +230,12 @@ proc processBlock(bp: BlockProcessor, entry: BlockEntry) =
     of BlockEntryKind.SyncIncoming:
       let i = blockId(header(entry.blk))
       (i, inFlightKey(i, entry.blk.signature))
-    of BlockEntryKind.GossipIncoming, BlockEntryKind.PromotedOrphan:
+    of BlockEntryKind.GossipIncoming:
       let i = blockId(header(entry.admittedBlk))
       (i, inFlightKey(i, entry.admittedBlk.signature))
+    of BlockEntryKind.PromotedOrphan:
+      let i = blockId(header(entry.promotedBlk))
+      (i, inFlightKey(i, entry.promotedBlk.signature))
   defer:
     bp.inFlight.del(key)
 
@@ -212,8 +243,9 @@ proc processBlock(bp: BlockProcessor, entry: BlockEntry) =
     startTick = Moment.now()
     res = case entry.kind
       of BlockEntryKind.SyncIncoming: bp.chain.tryApplyBlock(entry.blk)
-      of BlockEntryKind.GossipIncoming: bp.chain.tryApplyProposalBlock(entry.admittedBlk)
-      of BlockEntryKind.PromotedOrphan: bp.chain.tryApplyPromotedOrphan(entry.admittedBlk)
+      of BlockEntryKind.GossipIncoming:
+        bp.chain.tryApplyProposalBlock(entry.admittedBlk, entry.headerState)
+      of BlockEntryKind.PromotedOrphan: bp.chain.tryApplyPromotedOrphan(entry.promotedBlk)
     applyDur = Moment.now() - startTick
     queueDur = startTick - entry.queueTick
 
@@ -229,7 +261,7 @@ proc processBlock(bp: BlockProcessor, entry: BlockEntry) =
         src = "Gossip", queueDur, applyDur, err = error.kind
     of BlockEntryKind.PromotedOrphan:
       debug "Promoted orphan rejected",
-        id = toHex(id), slot = header(entry.admittedBlk).slot,
+        id = toHex(id), slot = header(entry.promotedBlk).slot,
         queueDur, applyDur, err = error.kind
     # Spec: [Cryptarchia Bootstrapping & Synchronization § Listening for New Blocks]
     # https://github.com/logos-co/logos-lips/blob/435a6f183a92b871473d80a720b427f70cbf1b68/docs/blockchain/raw/cryptarchia-v1-bootstr-sync.md#L173-L201
@@ -256,7 +288,7 @@ proc processBlock(bp: BlockProcessor, entry: BlockEntry) =
       src = "Gossip", queueDur, applyDur
   of BlockEntryKind.PromotedOrphan:
     debug "Promoted orphan applied",
-      id = toHex(id), slot = header(entry.admittedBlk).slot,
+      id = toHex(id), slot = header(entry.promotedBlk).slot,
       queueDur, applyDur
   let fut = entry.resfut.valueOr:
     return
