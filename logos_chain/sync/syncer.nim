@@ -24,12 +24,14 @@ func init*(
     processor: BlockProcessor,
     protocol: string,
     peerProvider: PeerProvider,
+    discoveredPeerProvider: PeerProvider,
 ): T =
   T(
     sw: sw,
     processor: processor,
     chainSyncProtocol: protocol,
     peerProvider: peerProvider,
+    discoveredPeerProvider: discoveredPeerProvider,
   )
 
 proc runAtStartup(

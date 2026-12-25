@@ -100,6 +100,12 @@ proc switchToOnline*(bp: BlockProcessor) =
 func running*(bp: BlockProcessor): bool =
   bp.loopFut != nil and not bp.loopFut.finished
 
+type
+  BlockPrecheck* {.pure.} = enum
+    Admissible
+    AlreadyApplied
+    Unviable
+
 func checkDeduplication*(
     bp: BlockProcessor, id: BlockId, sig: Ed25519Signature
 ): Result[void, BlockApplyErrorKind] =
@@ -111,6 +117,35 @@ func checkDeduplication*(
   if bp.chain.orphanPool.hasOrphan(id):
     return err(BlockApplyErrorKind.OrphanAlreadyBuffered)
   ok()
+
+func precheckBlock*(
+    bp: BlockProcessor,
+    blk: Block,
+    id: BlockId,
+): BlockPrecheck =
+  bp.checkDeduplication(id, blk.signature).isOkOr:
+    case error
+    of BlockApplyErrorKind.InFlight:
+      # Unanchored orphan proposals enter inFlight before processBlock moves them
+      # to orphanPool, so still enforce rejection and ParentPresent topology below.
+      discard
+    of BlockApplyErrorKind.AlreadyApplied:
+      let h = bp.consensus.blockHeight(id).valueOr:
+        return BlockPrecheck.Unviable
+      if h <= bp.consensus.latestImmutable.height:
+        return BlockPrecheck.Unviable
+      return BlockPrecheck.AlreadyApplied
+    else:
+      return BlockPrecheck.Unviable
+  if bp.orphanPool.isRejected(id) or bp.orphanPool.isRejected(blk.header.parentBlock):
+    return BlockPrecheck.Unviable
+  let status = checkTopology(blk.header, bp.consensus, bp.ledger).valueOr:
+    return BlockPrecheck.Unviable
+  case status
+  of TopologyStatus.ParentPresent:
+    BlockPrecheck.Admissible
+  of TopologyStatus.Orphan:
+    BlockPrecheck.Unviable
 
 proc enqueueIncoming(
     bp: BlockProcessor,
@@ -232,7 +267,7 @@ proc processBlock(bp: BlockProcessor, entry: BlockEntry) =
         id = toHex(id), slot = header(entry.admittedBlk).slot,
         queueDur, applyDur, err = error.kind
     # Spec: [Cryptarchia Bootstrapping & Synchronization § Listening for New Blocks]
-    # https://github.com/logos-co/logos-lips/blob/435a6f183a92b871473d80a720b427f70cbf1b68/docs/blockchain/raw/cryptarchia-v1-bootstr-sync.md#L173-L201
+    # https://github.com/logos-co/logos-lips/blob/663ae35d59d834784dd086cc5f14ec35e8dbecf5/docs/blockchain/raw/cryptarchia-v1-bootstr-sync.md#L198-L226
     # Only blocks received while listening for new blocks (gossip) trigger orphan sync.
     if error.kind == BlockApplyErrorKind.OrphanBuffered and
         entry.kind == BlockEntryKind.GossipIncoming:
