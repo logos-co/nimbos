@@ -252,6 +252,10 @@ type
     firstBlockId: BlockId
     firstIngest: IngestResult
 
+  ProbeCursor = ref object
+    id: BlockId
+    height: uint64
+
 func supportsProtocol(protoBook: ProtoBook, peerId: PeerId, proto: string): bool =
   protoBook.book.withValue(peerId, protos):
     return proto in protos[]
@@ -285,10 +289,7 @@ func classifyProbedBlock(
   of BlockPrecheck.Admissible:
     ProbeAction.Accept
   of BlockPrecheck.AlreadyApplied:
-    if blocksRead + 1 == MaxRequestBlocks:
-      ProbeAction.Accept
-    else:
-      ProbeAction.Skip
+    ProbeAction.Skip
   of BlockPrecheck.Unviable:
     ProbeAction.Reject
 
@@ -296,6 +297,7 @@ proc probeDownloadPeer(
     syncer: Syncer,
     peer: PeerId,
     framedReq: seq[byte],
+    probedCursor: ProbeCursor,
     streamTimeout: Duration,
 ): Future[Opt[OpenedDownloadStream]] {.async: (raises: [CancelledError]).} =
   let conn = (await openDownloadStream(syncer, peer, framedReq, streamTimeout)).valueOr:
@@ -312,6 +314,11 @@ proc probeDownloadPeer(
       blkOpt = (await readDownloadFrame(conn, peer, blocksRead, streamTimeout)).valueOr:
         return Opt.none(OpenedDownloadStream)
       blk = blkOpt.valueOr:
+        if blocksRead > 0:
+          let h = syncer.consensus.blockHeight(prevId).valueOr(0)
+          if h > probedCursor.height:
+            probedCursor.id = prevId
+            probedCursor.height = h
         debug "Sync download first frame had no blocks", peer, blocksRead
         return Opt.none(OpenedDownloadStream)
       id = blockId(blk.header)
@@ -392,9 +399,10 @@ proc send_request_to_peers(
     peers: seq[PeerId],
     framedReq: seq[byte],
     cursorHeight: uint64,
+    probedCursor: ProbeCursor,
     streamTimeout: Duration,
 ): Future[Opt[OpenedDownloadStream]] {.async: (raises: [CancelledError]).} =
-  var pending = peers.mapIt(probeDownloadPeer(syncer, it, framedReq, streamTimeout))
+  var pending = peers.mapIt(probeDownloadPeer(syncer, it, framedReq, probedCursor, streamTimeout))
   defer:
     await cancelAndWait(pending)
     for fut in pending:
@@ -490,7 +498,13 @@ proc download_blocks*(
       peers = select_peers(syncer)
       framedReq = buildFramedDownloadReq(syncer.consensus, targetBlock, latestDownloadedId).valueOr:
         return false
-      win = (await send_request_to_peers(syncer, peers, framedReq, cursorHeight, streamTimeout)).valueOr:
+      probedCursor = ProbeCursor(height: cursorHeight)
+      win = (await send_request_to_peers(
+          syncer, peers, framedReq, cursorHeight, probedCursor, streamTimeout)).valueOr:
+        if probedCursor.height > cursorHeight:
+          latestDownloadedId = Opt.some(probedCursor.id)
+          cursorHeight = probedCursor.height
+          continue
         debug "Sync: download request failed", targetBlock = sbyteutils.toHex(targetBlock)
         return syncer.consensus.hasBlock(targetBlock)
       (lastId, nextHeight) =

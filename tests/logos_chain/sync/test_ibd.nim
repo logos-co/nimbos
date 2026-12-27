@@ -61,6 +61,7 @@ proc mountStaticBatchServer(
     blks: openArray[ValidBlock],
     onStream: proc() {.gcsafe, raises: [].} = nil,
     onReset: AsyncEvent = nil,
+    waitFor: AsyncEvent = nil,
 ) {.raises: [LPError].} =
   var frames = newSeqOfCap[seq[byte]](blks.len + 1)
   try:
@@ -80,6 +81,8 @@ proc mountStaticBatchServer(
       if onStream != nil:
         onStream()
       discard await readCryptarchiaPrefixedInner(conn, MaxSyncRequestWireSize)
+      if waitFor != nil:
+        doAssert await waitFor.wait().withTimeout(2.seconds)
       try:
         for frame in frames:
           await writeCryptarchiaFramed(conn, frame)
@@ -609,6 +612,66 @@ suite "sync/initial_block_download (download blocks)":
           await download_blocks(clientSyncer, b2id)
           not stallGate.finished
           clientChain.consensus.canonicalTip.id == b2id
+
+  asyncTest "download_blocks advances past smaller peer batch cap without preempting new blocks":
+    let
+      genesis = testGenesisBlock()
+      gid = blockId(genesis.header)
+      b1 = childValidBlock(genesis.header, gid, SlotNumber(2), [])
+      b1id = blockId(b1.header)
+      b2 = childValidBlock(b1.header, b1id, SlotNumber(3), [])
+      b2id = blockId(b2.header)
+      b3 = childValidBlock(b2.header, b2id, SlotNumber(4), [])
+      b3id = blockId(b3.header)
+      b4 = childValidBlock(b3.header, b3id, SlotNumber(5), [])
+      b4id = blockId(b4.header)
+      fastReset = newAsyncEvent()
+    var
+      batch = 0
+      fastCalls = 0
+    withSwitches:
+      let (cappedPeer, nextPeer, fastPeer, fullPeer, client) = (
+        startSwitch(), startSwitch(), startSwitch(), startSwitch(), startSwitch(),
+      )
+      mountStaticBatchServer(cappedPeer, [b1, b2])
+      mountStaticBatchServer(nextPeer, [b3, b4])
+      mountStaticBatchServer(
+        fastPeer, [b1, b2],
+        onStream = (proc() {.gcsafe, raises: [].} = inc fastCalls),
+        onReset = fastReset,
+      )
+      mountStaticBatchServer(fullPeer, [b1, b2, b3, b4], waitFor = fastReset)
+      for peer in [cappedPeer, nextPeer, fastPeer, fullPeer]:
+        await client.connect(peer.peerInfo.peerId, peer.peerInfo.addrs, forceDial = true)
+
+      # 1. Alone against a 2-block cap (< MaxRequestBlocks), client advances past b1..b3 to b4.
+      block:
+        var clientChain = initTestChain(genesis, securityParam = 10)
+        discard extendChainAfterGenesis(clientChain, 5)
+        for blk in [b1, b2, b3]:
+          check clientChain.tryApplyBlock(Block(header: blk.header, signature: blk.signature)).isOk
+        let peers: PeerProvider = proc(): seq[PeerId] =
+          inc batch
+          if batch == 1: @[cappedPeer.peerInfo.peerId] else: @[nextPeer.peerInfo.peerId]
+        withClientSyncerOn(client, clientChain, peers):
+          check:
+            await download_blocks(clientSyncer, b4id)
+            batch == 2
+            clientChain.consensus.hasBlock(b4id)
+
+      # 2. Fast already-applied batch must not preempt a slower peer serving new blocks.
+      block:
+        var clientChain = initTestChain(genesis, securityParam = 10)
+        discard extendChainAfterGenesis(clientChain, 5)
+        for blk in [b1, b2, b3]:
+          check clientChain.tryApplyBlock(Block(header: blk.header, signature: blk.signature)).isOk
+        withClientSyncerOn(
+          client, clientChain, peerProvider(fastPeer.peerInfo.peerId, fullPeer.peerInfo.peerId)
+        ):
+          check:
+            await download_blocks(clientSyncer, b4id)
+            fastCalls == 1
+            clientChain.consensus.hasBlock(b4id)
 
 suite "sync/initial_block_download (GetTip)":
   asyncTest "sendGetTipRequest round-trips over mounted sync handler":
