@@ -200,7 +200,7 @@ suite "sync/initial_block_download (download blocks)":
   asyncTest "download_blocks aborts without looping when peer repeats already-applied blocks":
     let
       genesis = testGenesisBlock()
-      clientChain = initTestChain(genesis)
+      clientChain = initTestChain(genesis, securityParam = uint64(MaxRequestBlocks + 10))
     var
       blks = newSeqOfCap[ValidBlock](MaxRequestBlocks)
       parentHdr = genesis.header
@@ -219,6 +219,13 @@ suite "sync/initial_block_download (download blocks)":
       withClientSyncerOn(client, clientChain, peerProvider(server.peerInfo.peerId)):
         await client.connect(server.peerInfo.peerId, server.peerInfo.addrs, forceDial = true)
         check:
+          # Canonical repeat (ending at canonicalTip) stops in 1 round without cursor bump.
+          not (await download_blocks(clientSyncer, exampleBlockId(0x99)))
+          streams == 1
+        discard extendChainAfterGenesis(clientChain, MaxRequestBlocks + 1, startSlot = 2)
+        streams = 0
+        check:
+          # Non-canonical repeat advances once, sees h <= cursorHeight on round 2, and stops.
           not (await download_blocks(clientSyncer, exampleBlockId(0x99)))
           streams == 2
 
@@ -672,6 +679,91 @@ suite "sync/initial_block_download (download blocks)":
             await download_blocks(clientSyncer, b4id)
             fastCalls == 1
             clientChain.consensus.hasBlock(b4id)
+
+  asyncTest "download_blocks snaps cursorHeight to shorter fork after mid-batch AlreadyApplied":
+    let
+      genesis = testGenesisBlock()
+      gid = blockId(genesis.header)
+      b1 = childValidBlock(genesis.header, gid, SlotNumber(2), [])
+      b1id = blockId(b1.header)
+      b2 = childValidBlock(b1.header, b1id, SlotNumber(3), [])
+      b2Blk = childBlock(b1.header, b1id, SlotNumber(3), [])
+      b2id = blockId(b2.header)
+      b3 = childValidBlock(b2.header, b2id, SlotNumber(4), [])
+      b3Blk = childBlock(b2.header, b2id, SlotNumber(4), [])
+      b3id = blockId(b3.header)
+      b4 = childValidBlock(b3.header, b3id, SlotNumber(5), [])
+      b4id = blockId(b4.header)
+      noMoreFrame =
+        try:
+          addPrefixLengthToPayload(encode(
+            DownloadBlocksResponse(kind: dbrNoMoreBlocks),
+            cryptarchiaSyncBincodeConfig,
+          ))
+        except BincodeError as exc:
+          raiseAssert exc.msg
+      b1Frame = framedBlockResp(b1)
+      b2Frame = framedBlockResp(b2)
+      forkChain = initTestChain(genesis, securityParam = 10)
+    var
+      round = 0
+      activeProcessor: BlockProcessor
+      forkAPrefix = newSeqOfCap[ValidBlock](5)
+      parentHdr = genesis.header
+      parentId = gid
+    for slot in 1 .. 6:
+      let blk = childValidBlock(parentHdr, parentId, SlotNumber(slot.uint64), [])
+      check seedValidBlock(forkChain, blk)
+      if slot <= 5:
+        forkAPrefix.add(blk)
+      parentHdr = blk.header
+      parentId = blockId(blk.header)
+    let midBatchProto = LPProtocol.new(
+      codecs = @[testChainSyncProtocol],
+      handler = proc(conn: Connection, proto: string) {.async: (raises: [CancelledError]).} =
+        defer:
+          await noCancel conn.close()
+        if (await readCryptarchiaPrefixedInner(conn, MaxSyncRequestWireSize)).isNone:
+          return
+        try:
+          await writeCryptarchiaFramed(conn, b1Frame)
+          doAssert waitUntil(forkChain.consensus.hasBlock(b1id))
+          doAssert (await activeProcessor.addBlock(b2Blk, b2id)).isOk
+          doAssert (await activeProcessor.addBlock(b3Blk, b3id)).isOk
+          await writeCryptarchiaFramed(conn, b2Frame)
+          await writeCryptarchiaFramed(conn, noMoreFrame)
+        except LPStreamError:
+          discard
+    )
+    midBatchProto.started = true
+
+    withSwitches:
+      let (tallForkPeer, midBatchPeer, oneBlockPeer, finalPeer, client) = (
+        startSwitch(), startSwitch(), startSwitch(), startSwitch(), startSwitch(),
+      )
+      mountStaticBatchServer(tallForkPeer, forkAPrefix)
+      midBatchPeer.mount(midBatchProto)
+      mountStaticBatchServer(oneBlockPeer, [b3])
+      mountStaticBatchServer(finalPeer, [b4])
+      for peer in [tallForkPeer, midBatchPeer, oneBlockPeer, finalPeer]:
+        await client.connect(peer.peerInfo.peerId, peer.peerInfo.addrs, forceDial = true)
+
+      # Round 1 inflates cursorHeight to 5 on fork A; round 2 applies [b1, b2] with b2
+      # concurrently AlreadyApplied (snapping cursorHeight to 2); round 3 advances past a
+      # 1-block AlreadyApplied batch [b3] (height 3 < 5); round 4 delivers b4.
+      let peers: PeerProvider = proc(): seq[PeerId] =
+        inc round
+        case round
+        of 1: @[tallForkPeer.peerInfo.peerId]
+        of 2: @[midBatchPeer.peerInfo.peerId]
+        of 3: @[oneBlockPeer.peerInfo.peerId]
+        else: @[finalPeer.peerInfo.peerId]
+      withClientSyncerOn(client, forkChain, peers):
+        activeProcessor = clientSyncer.processor
+        check:
+          await download_blocks(clientSyncer, b4id)
+          round == 4
+          forkChain.consensus.hasBlock(b4id)
 
 suite "sync/initial_block_download (GetTip)":
   asyncTest "sendGetTipRequest round-trips over mounted sync handler":

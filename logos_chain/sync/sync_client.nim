@@ -233,17 +233,10 @@ type
     Accept
     Reject
 
-  IngestKind {.pure.} = enum
+  IngestResult {.pure.} = enum
     Stop
     InFlight
     Applied
-
-  IngestResult = object
-    case kind: IngestKind
-    of IngestKind.Applied:
-      height: uint64
-    of IngestKind.Stop, IngestKind.InFlight:
-      discard
 
   OpenedDownloadStream = object
     peer: PeerId
@@ -314,7 +307,7 @@ proc probeDownloadPeer(
       blkOpt = (await readDownloadFrame(conn, peer, blocksRead, streamTimeout)).valueOr:
         return Opt.none(OpenedDownloadStream)
       blk = blkOpt.valueOr:
-        if blocksRead > 0:
+        if blocksRead > 0 and prevId != syncer.consensus.canonicalTip.id:
           let h = syncer.consensus.blockHeight(prevId).valueOr(0)
           if h > probedCursor.height:
             probedCursor.id = prevId
@@ -361,7 +354,6 @@ proc ingestDownloadedBlock(
     peer: PeerId,
     blk: Block,
     id: BlockId,
-    cursorHeight: uint64,
 ): Future[IngestResult] {.async: (raises: [CancelledError]).} =
   (await syncer.processor.addBlock(blk, id)).isOkOr:
     # Sync streams blocks in parent order, so even a recoverable error
@@ -369,26 +361,20 @@ proc ingestDownloadedBlock(
     case error.kind
     of BlockApplyErrorKind.AlreadyApplied:
       debug "Sync: block already applied", peer, blockId = sbyteutils.toHex(id)
-      let h = syncer.consensus.blockHeight(id).valueOr(0)
-      if h > cursorHeight:
-        return IngestResult(kind: IngestKind.Applied, height: h)
-      return IngestResult(kind: IngestKind.Stop)
+      return IngestResult.Applied
     of BlockApplyErrorKind.InFlight:
       debug "Sync: block already in flight", peer, blockId = sbyteutils.toHex(id)
-      return IngestResult(kind: IngestKind.InFlight)
+      return IngestResult.InFlight
     elif error.kind.isRecoverable:
       debug "Sync: block deferred, cancelling download",
         peer, blockId = sbyteutils.toHex(id), err = error.kind
-      return IngestResult(kind: IngestKind.Stop)
+      return IngestResult.Stop
     else:
       warn "Sync: invalid block from peer, cancelling download",
         peer, blockId = sbyteutils.toHex(id), err = $error
-      return IngestResult(kind: IngestKind.Stop)
+      return IngestResult.Stop
   logIngestedBlock(peer, blk, id)
-  IngestResult(
-    kind: IngestKind.Applied,
-    height: max(cursorHeight, syncer.consensus.blockHeight(id).valueOr(0)),
-  )
+  IngestResult.Applied
 
 # Spec: [Cryptarchia Bootstrapping & Synchronization § Selecting Peers for Downloading]
 # https://github.com/logos-co/logos-lips/blob/663ae35d59d834784dd086cc5f14ec35e8dbecf5/docs/blockchain/raw/cryptarchia-v1-bootstr-sync.md#L343-L362
@@ -398,7 +384,6 @@ proc send_request_to_peers(
     syncer: Syncer,
     peers: seq[PeerId],
     framedReq: seq[byte],
-    cursorHeight: uint64,
     probedCursor: ProbeCursor,
     streamTimeout: Duration,
 ): Future[Opt[OpenedDownloadStream]] {.async: (raises: [CancelledError]).} =
@@ -418,8 +403,8 @@ proc send_request_to_peers(
     var accepted = false
     try:
       cand.firstIngest = await ingestDownloadedBlock(
-        syncer, cand.peer, cand.firstBlock, cand.firstBlockId, cursorHeight)
-      if cand.firstIngest.kind == IngestKind.Stop:
+        syncer, cand.peer, cand.firstBlock, cand.firstBlockId)
+      if cand.firstIngest == IngestResult.Stop:
         continue
       reset(cand.firstBlock)
       accepted = true
@@ -433,51 +418,48 @@ proc consumeDownloadBatch(
     syncer: Syncer,
     win: OpenedDownloadStream,
     targetBlock: BlockId,
-    startHeight: uint64,
     streamTimeout: Duration,
-): Future[Result[(BlockId, uint64), void]] {.async: (raises: [CancelledError]).} =
+): Future[Opt[BlockId]] {.async: (raises: [CancelledError]).} =
   let peer = win.peer
   var
     id = win.firstBlockId
     ingest = win.firstIngest
     blocksRead = 1
-    cursorHeight = startHeight
     lastId = Opt.none(BlockId)
   defer:
     await noCancel win.conn.reset()
 
   while true:
-    case ingest.kind
-    of IngestKind.Stop:
-      return err()
-    of IngestKind.InFlight:
+    case ingest
+    of IngestResult.Stop:
+      return Opt.none(BlockId)
+    of IngestResult.InFlight:
       discard
-    of IngestKind.Applied:
+    of IngestResult.Applied:
       lastId = Opt.some(id)
-      cursorHeight = max(cursorHeight, ingest.height)
       if id == targetBlock:
         debug "Sync: target reached", peer, targetBlock = sbyteutils.toHex(targetBlock)
-        return ok((id, cursorHeight))
+        return Opt.some(id)
     let
       blkOpt = (await readDownloadFrame(win.conn, peer, blocksRead, streamTimeout)).valueOr:
         if error == DownloadFrameError.DecodeError:
-          return err()
+          return Opt.none(BlockId)
         Opt.none(Block)
       blk = blkOpt.valueOr:
-        let prevLastId = lastId.valueOr:
+        if lastId.isNone:
           debug "Sync: batch made no progress", peer, blocksRead
-          return err()
-        info "Sync: batch applied, continuing", peer, blocksApplied = blocksRead
-        return ok((prevLastId, cursorHeight))
+        else:
+          info "Sync: batch applied, continuing", peer, blocksApplied = blocksRead
+        return lastId
     if blk.header.parentBlock != id:
       debug "Sync: non-contiguous block stream",
         peer,
         parent = sbyteutils.toHex(blk.header.parentBlock),
         expectedParent = sbyteutils.toHex(id)
-      return err()
+      return Opt.none(BlockId)
     id = blockId(blk.header)
     inc blocksRead
-    ingest = await ingestDownloadedBlock(syncer, peer, blk, id, cursorHeight)
+    ingest = await ingestDownloadedBlock(syncer, peer, blk, id)
 
 proc download_blocks*(
     syncer: Syncer,
@@ -500,20 +482,20 @@ proc download_blocks*(
         return false
       probedCursor = ProbeCursor(height: cursorHeight)
       win = (await send_request_to_peers(
-          syncer, peers, framedReq, cursorHeight, probedCursor, streamTimeout)).valueOr:
+          syncer, peers, framedReq, probedCursor, streamTimeout)).valueOr:
         if probedCursor.height > cursorHeight:
           latestDownloadedId = Opt.some(probedCursor.id)
           cursorHeight = probedCursor.height
           continue
         debug "Sync: download request failed", targetBlock = sbyteutils.toHex(targetBlock)
         return syncer.consensus.hasBlock(targetBlock)
-      (lastId, nextHeight) =
-        (await consumeDownloadBatch(syncer, win, targetBlock, cursorHeight, streamTimeout)).valueOr:
+      lastId =
+        (await consumeDownloadBatch(syncer, win, targetBlock, streamTimeout)).valueOr:
           return syncer.consensus.hasBlock(targetBlock)
     if lastId == targetBlock:
       return true
     latestDownloadedId = Opt.some(lastId)
-    cursorHeight = nextHeight
+    cursorHeight = syncer.consensus.blockHeight(lastId).valueOr(0)
 
 proc queryTrustedTipsOnce(
     syncer: Syncer,
