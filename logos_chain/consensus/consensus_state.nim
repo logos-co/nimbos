@@ -5,8 +5,8 @@
 #   * Apache v2 license (license terms in the root directory or at https://www.apache.org/licenses/LICENSE-2.0).
 # at your option, this file may not be copied, modified, or distributed except according to those terms.
 
-## Spec: [Cryptarchia Fork Choice Rule v1.1.0](https://github.com/logos-co/logos-lips/blob/663ae35d59d834784dd086cc5f14ec35e8dbecf5/docs/blockchain/raw/fork-choice.md)
-## Spec: [Cryptarchia Bootstrapping & Synchronization v1.0.2](https://github.com/logos-co/logos-lips/blob/663ae35d59d834784dd086cc5f14ec35e8dbecf5/docs/blockchain/raw/cryptarchia-v1-bootstr-sync.md)
+## Spec: [Cryptarchia Fork Choice Rule v1.1.0](https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/fork-choice.md)
+## Spec: [Cryptarchia Bootstrapping & Synchronization v1.0.2](https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/cryptarchia-v1-bootstr-sync.md)
 
 {.push raises: [], gcsafe.}
 
@@ -57,6 +57,11 @@ func slotOf*(cs: ConsensusState, id: BlockId): Opt[SlotNumber] =
 func parentOf*(cs: ConsensusState, id: BlockId): Opt[BlockId] =
   cs.localTree.parentOf(id)
 
+iterator unfinalizedChildrenOf*(cs: ConsensusState, parentId: BlockId): BlockInfo =
+  ## Yields children of `parentId` at `height > latestImmutable.height`.
+  for child in cs.localTree.unfinalizedChildrenOf(parentId):
+    yield child
+
 func blockHeight*(cs: ConsensusState, id: BlockId): Opt[BlockNumber] =
   cs.localTree.blockHeight(id)
 
@@ -74,7 +79,7 @@ func latestImmutable*(cs: ConsensusState): BlockInfo =
 func forkChoiceRule*(cs: ConsensusState): ForkChoiceRule =
   cs.forkChoiceRule
 
-# https://github.com/logos-co/logos-lips/blob/663ae35d59d834784dd086cc5f14ec35e8dbecf5/docs/blockchain/raw/cryptarchia-v1-protocol.md#block-header-validation
+# https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/cryptarchia-v1-protocol.md#block-header-validation
 func canDescendFromImmutable*(cs: ConsensusState, header: Header): bool =
   ## Validates whether a block header can descend from the latest immutable block:
   ## - For known parents: candidate height > immutable height and ancestry path to LIB.
@@ -120,7 +125,7 @@ proc switchToOnline*(cs: ConsensusState) =
   cs.forkChoiceRule = ForkChoiceRule.Online
   reset(cs.densityCache)
 
-# https://github.com/logos-co/logos-lips/blob/663ae35d59d834784dd086cc5f14ec35e8dbecf5/docs/blockchain/raw/cryptarchia-v1-protocol.md#latest-immutable-block
+# https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/cryptarchia-v1-protocol.md#latest-immutable-block
 proc tryUpdateLib*(cs: ConsensusState): seq[BlockId] =
   let tipHeight = cs.canonicalTip.height
   if tipHeight >= cs.securityParam:
@@ -203,7 +208,7 @@ proc tryUpdateTip(
 ) =
   ## Updates the canonical tip according to the active fork choice rule
   ## (Online: Ouroboros Praos; Bootstrap: Ouroboros Genesis).
-  # https://github.com/logos-co/logos-lips/blob/663ae35d59d834784dd086cc5f14ec35e8dbecf5/docs/blockchain/raw/cryptarchia-v1-protocol.md#chain-maintenance
+  # https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/cryptarchia-v1-protocol.md#chain-maintenance
   # Extending the current tip skips fork_choice; in Bootstrap mode, crossing height(LCA) + k -> k + 1
   # via tip extension can make an existing denser tip win under maxvalid-bg (kept spec-literal for now).
   if parentBlock == cs.canonicalTip.id:

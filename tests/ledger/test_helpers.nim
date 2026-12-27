@@ -107,4 +107,10 @@ proc testGenesisLedgerState*(): LedgerState =
       hasDefaultGenesisLedgerStateCache = true
     defaultGenesisLedgerStateCache
 
+func acceptAllZkSig*(
+    proof: ZkSigProof, txHash: Hash32, publicKeys: openArray[ZkPublicKey]
+): Result[void, LedgerError] =
+  ## Permissive stub for tests exercising ledger/proposal logic without Groth16 proofs.
+  ok()
+
 {.pop.}

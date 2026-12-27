@@ -23,11 +23,12 @@ proc validateSdpActive(
     txHash: Hash32,
     state: SdpState,
     epoch: EpochNumber,
+    verifyZk: ZkSigVerifier,
 ): Result[DeclarationInfo, LedgerError] =
   let declaration = ?loadDeclaration(state, active.declarationId)
   ?checkWithinWithdrawal(declaration, epoch)
   ?checkNonce(declaration, active.nonce)
-  ?verifyZkSig(proof, txHash, [declaration.zkId])
+  ?verifyZk(proof, txHash, [declaration.zkId])
   ok(declaration)
 
 proc applySdpActive*(
@@ -50,9 +51,10 @@ proc tryApplySdpActive*(
     txHash: Hash32,
     epoch: EpochNumber,
     verifyPoq: ProofOfQuotaVerifier,
+    verifyZk: ZkSigVerifier,
 ): Result[SdpRegistry, LedgerError] =
   let declaration = ?validateSdpActive(
-    active, proof, txHash, registry.state, epoch)
+    active, proof, txHash, registry.state, epoch, verifyZk)
   if getParametersAt(registry, declaration.service, epoch).isNone:
     return err(MissingServiceParameters)
   case declaration.service

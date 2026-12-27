@@ -183,7 +183,7 @@ suite "applyChannelWithdraw — released notes rejoin the regular note set":
       cid = mkChannelId(21)
       note = mkUtxo(value = 50, pkSeed = 1)
       leader = LeaderState.init().recordBlockLeader(default(RewardVoucher))
-        .addPendingRewards(42).addEpochVouchers().get
+        .addPendingRewards(42).get.addEpochVouchers().get
       cs = CryptarchiaState(
         utxos: UtxoStore.init().insert(note.id, note).store, leader: leader)
       txHash = mkTxHash()

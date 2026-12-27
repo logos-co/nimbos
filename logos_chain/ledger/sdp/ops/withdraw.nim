@@ -25,6 +25,7 @@ proc validateSdpWithdraw(
     utxos: UtxoStore,
     state: SdpState,
     epoch: EpochNumber,
+    verifyZk: ZkSigVerifier,
 ): Result[DeclarationInfo, LedgerError] =
   let declareInfo = ?loadDeclaration(state, withdraw.declarationId)
   ?checkNotWithdrawn(declareInfo)
@@ -40,7 +41,7 @@ proc validateSdpWithdraw(
     return err(DeclarationNotInServiceNote)
   let utxo = utxos.get(noteId).valueOr:
     return err(ServiceNoteNotFound)
-  ?verifyZkSig(proof, txHash, [utxo.note.zkPublicKey, declareInfo.zkId])
+  ?verifyZk(proof, txHash, [utxo.note.zkPublicKey, declareInfo.zkId])
   ok(declareInfo)
 
 proc applySdpWithdraw*(
@@ -67,9 +68,10 @@ proc tryApplySdpWithdraw*(
     txHash: ZkHash,
     utxos: UtxoStore,
     epoch: EpochNumber,
+    verifyZk: ZkSigVerifier,
 ): Result[SdpRegistry, LedgerError] =
   let declaration = ?validateSdpWithdraw(
-    withdraw, proof, txHash, utxos, registry.state, epoch,
+    withdraw, proof, txHash, utxos, registry.state, epoch, verifyZk,
   )
   ok(applySdpWithdraw(registry, withdraw, declaration, epoch))
 

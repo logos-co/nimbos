@@ -88,6 +88,7 @@ suite "ledger/sdp/ops/withdraw":
         loadTxHash(zksignFixturePublic),
         store,
         4,
+        verifyZkSig,
       ).expect("valid withdraw")
       info = getDeclaration(applied.state, declId).get()
     check:

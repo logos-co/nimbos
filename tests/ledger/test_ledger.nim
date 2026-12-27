@@ -170,7 +170,8 @@ suite "tryApplyTx — channel ops":
     var
       s0 = mkChannelState([note], cid, kp.pubkey, [note])
       r = s0.tryApplyTx(
-        vtx, epoch = EpochNumber(0), slot = 0'u64, cfg = testLedgerConfig, verifyPoq = acceptAllPoq)
+        vtx, epoch = EpochNumber(0), slot = 0'u64, cfg = testLedgerConfig,
+        verifyPoq = acceptAllPoq, verifyZk = verifyZkSig)
     check r.isOk
     let balance = r.get
     # Bridged funds never enter or leave the UTXO set, so a channel op can
@@ -204,7 +205,8 @@ suite "tryApplyTx — channel ops":
     var
       s0 = mkChannelState([note], cid, kp.pubkey, [note])
       r = s0.tryApplyTx(
-        vtx, epoch = EpochNumber(0), slot = 0'u64, cfg = testLedgerConfig, verifyPoq = acceptAllPoq)
+        vtx, epoch = EpochNumber(0), slot = 0'u64, cfg = testLedgerConfig,
+        verifyPoq = acceptAllPoq, verifyZk = verifyZkSig)
     check r.isOk
     let
       balance = r.get
@@ -226,7 +228,8 @@ suite "tryApplyTx — channel ops":
       s0 = mkChannelState([note], cid, kp.pubkey, [note])
       tx = mkValidTransferTx([note.id], [mkNote(100, pkSeed = 2)])
       r = s0.tryApplyTx(
-        tx, epoch = EpochNumber(0), slot = 0'u64, cfg = testLedgerConfig, verifyPoq = acceptAllPoq)
+        tx, epoch = EpochNumber(0), slot = 0'u64, cfg = testLedgerConfig,
+        verifyPoq = acceptAllPoq, verifyZk = verifyZkSig)
     check r.error == ChannelNoteSpend
 
 suite "Ledger[Id] map ops":
@@ -299,7 +302,7 @@ suite "tryApplyTx — happy path (Rust-generated fixture)":
       s0 = mkState([input])
       r = s0.tryApplyTx(
         mkFixtureTransferTx(input), epoch = EpochNumber(0), slot = 0'u64,
-        cfg = testLedgerConfig, verifyPoq = acceptAllPoq)
+        cfg = testLedgerConfig, verifyPoq = acceptAllPoq, verifyZk = verifyZkSig)
     check r.isOk
 
     let balance = r.get
@@ -325,7 +328,7 @@ suite "tryApplyTx — happy path (Rust-generated fixture)":
     let prevEpochs = s0.epochs
     let r = s0.tryApplyTx(
       mkFixtureTransferTx(input), epoch = EpochNumber(0), slot = 0'u64,
-      cfg = testLedgerConfig, verifyPoq = acceptAllPoq)
+      cfg = testLedgerConfig, verifyPoq = acceptAllPoq, verifyZk = verifyZkSig)
     check r.isOk
     check s0.epochs == prevEpochs
     check declarationId(declaration) in s0.sdp.state.declarations
@@ -361,7 +364,8 @@ when false:
         )
         tx = mkValidTx(stx)
         r = s0.tryApplyTx(
-          tx, epoch = EpochNumber(0), slot = 0'u64, verifyPoq = acceptAllPoq)
+          tx, epoch = EpochNumber(0), slot = 0'u64,
+          verifyPoq = acceptAllPoq, verifyZk = verifyZkSig)
       check r.isOk
       let res = r.get
       check res.balance == Balance.zero
@@ -395,7 +399,8 @@ when false:
         )
         tx = mkValidTx(stx)
         r = s0.tryApplyTx(
-          tx, epoch = EpochNumber(0), slot = 0'u64, verifyPoq = acceptAllPoq)
+          tx, epoch = EpochNumber(0), slot = 0'u64,
+          verifyPoq = acceptAllPoq, verifyZk = verifyZkSig)
       check r.isErr
       check r.error == PermanentInvalidTxProof
 
@@ -636,7 +641,7 @@ suite "ledger — sdp withdrawal through the epoch boundary":
         metadata: mkActivity(findRho(indexA, 2), epoch = 2, keySeed = 3))
     s.sdp = tryApplySdpActive(
       s.sdp, report, loadProof(zksignFixtureProof),
-      loadTxHash(zksignFixturePublic), 3, acceptAllPoq).expect(
+      loadTxHash(zksignFixturePublic), 3, acceptAllPoq, verifyZkSig).expect(
         "report at withdraw_at")
 
     # Epoch 4: the boundary pays A for epoch 2. Then it removes A and
@@ -688,7 +693,8 @@ suite "block rewards — per-block leader crediting":
     s = s.tryApplyHeader(1'u64, mkProof(), [], testLedgerConfig).expect("header")
     s = s.tryApplyTxns(
       [], slot = 1'u64, blockId = default(Hash32),
-      cfg = testLedgerConfig, verifyPoq = acceptAllPoq).expect("txns")
+      cfg = testLedgerConfig, verifyPoq = acceptAllPoq,
+      verifyZk = verifyZkSig).expect("txns")
     check s.cryptarchiaLedger.leader.leadersRewards == 0
     s = s.tryApplyHeader(100'u64, mkProof(), [], testLedgerConfig).expect("rotation")
     check s.cryptarchiaLedger.leader.leadersRewards == emission
@@ -698,10 +704,12 @@ suite "block rewards — per-block leader crediting":
     check s.blockNumber == 0'u64
     s = s.tryApplyTxns(
       [], slot = 1'u64, blockId = default(Hash32),
-      cfg = testLedgerConfig, verifyPoq = acceptAllPoq).expect("block 1")
+      cfg = testLedgerConfig, verifyPoq = acceptAllPoq,
+      verifyZk = verifyZkSig).expect("block 1")
     s = s.tryApplyTxns(
       [], slot = 2'u64, blockId = default(Hash32),
-      cfg = testLedgerConfig, verifyPoq = acceptAllPoq).expect("block 2")
+      cfg = testLedgerConfig, verifyPoq = acceptAllPoq,
+      verifyZk = verifyZkSig).expect("block 2")
     check:
       s.blockNumber == 2'u64
       s.feeWindow.summedFees == u128(0)
@@ -728,13 +736,15 @@ suite "block rewards — per-block leader crediting":
     s = s.tryApplyHeader(1'u64, mkProof(), [], testLedgerConfig).expect("header")
     s = s.tryApplyTxns(
       [], slot = 1'u64, blockId = default(Hash32),
-      cfg = testLedgerConfig, verifyPoq = acceptAllPoq).expect("txns")
+      cfg = testLedgerConfig, verifyPoq = acceptAllPoq,
+      verifyZk = verifyZkSig).expect("txns")
     # The rotation rolls epoch 0's pending pool; the rotating block's own
     # reward is credited afterwards, so it belongs to epoch 1.
     s = s.tryApplyHeader(100'u64, mkProof(), [], testLedgerConfig).expect("rotation")
     s = s.tryApplyTxns(
       [], slot = 100'u64, blockId = default(Hash32),
-      cfg = testLedgerConfig, verifyPoq = acceptAllPoq).expect("txns")
+      cfg = testLedgerConfig, verifyPoq = acceptAllPoq,
+      verifyZk = verifyZkSig).expect("txns")
     check s.cryptarchiaLedger.leader.leadersRewards == emission
     s = s.tryApplyHeader(200'u64, mkProof(), [], testLedgerConfig).expect("rotation")
     check s.cryptarchiaLedger.leader.leadersRewards == 2 * emission

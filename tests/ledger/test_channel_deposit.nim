@@ -46,7 +46,7 @@ suite "validateChannelDeposit — structural checks (no VK)":
       )
       r = validateChannelDeposit(
         chans, ChannelNotes.init(), cs, ServiceNotes.init(), op,
-        default(ZkSigProof), mkTxHash())
+        default(ZkSigProof), mkTxHash(), verifyZkSig)
     check r.error == ChannelNotFound
 
   test "missing input UTXO → InvalidNote":
@@ -60,7 +60,7 @@ suite "validateChannelDeposit — structural checks (no VK)":
       )
       r = validateChannelDeposit(
         chans, ChannelNotes.init(), cs, ServiceNotes.init(), op,
-        default(ZkSigProof), mkTxHash())
+        default(ZkSigProof), mkTxHash(), verifyZkSig)
     check r.error == InvalidNote
 
   test "service note input → ServiceNote":
@@ -75,7 +75,7 @@ suite "validateChannelDeposit — structural checks (no VK)":
       serviceNotes = ServiceNotes.init().insert(input.id, initHashSet[DeclarationId]())
       r = validateChannelDeposit(
         chans, ChannelNotes.init(), cs, serviceNotes, op,
-        default(ZkSigProof), mkTxHash())
+        default(ZkSigProof), mkTxHash(), verifyZkSig)
     check r.error == ServiceNote
 
   test "input already owned by a channel → ChannelNoteSpend":
@@ -91,7 +91,7 @@ suite "validateChannelDeposit — structural checks (no VK)":
       )
       r = validateChannelDeposit(
         chans, notes, cs, ServiceNotes.init(), op,
-        default(ZkSigProof), mkTxHash())
+        default(ZkSigProof), mkTxHash(), verifyZkSig)
     check r.error == ChannelNoteSpend
 
 suite "applyChannelDeposit — consume and re-create (no verify)":
@@ -140,7 +140,7 @@ suite "applyChannelDeposit — consume and re-create (no verify)":
         .expect("owned by cid")
       replay = validateChannelDeposit(
         chans, released, deposited.cs, ServiceNotes.init(), depositOp,
-        default(ZkSigProof), mkTxHash())
+        default(ZkSigProof), mkTxHash(), verifyZkSig)
     check replay.error == InvalidNote
 
   test "preserves LeaderState":
@@ -148,7 +148,7 @@ suite "applyChannelDeposit — consume and re-create (no verify)":
       cid = mkChannelId(8)
       input = mkUtxo(value = 100, pkSeed = 1)
       leader = LeaderState.init().recordBlockLeader(default(RewardVoucher))
-        .addPendingRewards(42).addEpochVouchers().get
+        .addPendingRewards(42).get.addEpochVouchers().get
       cs = CryptarchiaState(
         utxos: UtxoStore.init().insert(input.id, input).store, leader: leader,
       )
@@ -173,7 +173,7 @@ suite "MantleState.tryApplyChannelDeposit — verify wrapper (fixture-driven)":
       )
       r = m.tryApplyChannelDeposit(
         cs, ServiceNotes.init(), op,
-        sig = default(ZkSigProof), txHash = mkTxHash())
+        sig = default(ZkSigProof), txHash = mkTxHash(), verifyZk = verifyZkSig)
     check r.error == VerifierNotInitialised
 
   test "bad signature → PermanentInvalidTxProof":
@@ -188,7 +188,7 @@ suite "MantleState.tryApplyChannelDeposit — verify wrapper (fixture-driven)":
       )
       r = m.tryApplyChannelDeposit(
         cs, ServiceNotes.init(), op,
-        sig = default(ZkSigProof), txHash = mkTxHash())
+        sig = default(ZkSigProof), txHash = mkTxHash(), verifyZk = verifyZkSig)
     check r.error == PermanentInvalidTxProof
 
   test "happy: real proof + matching pks + matching msg → state advances":
@@ -203,7 +203,8 @@ suite "MantleState.tryApplyChannelDeposit — verify wrapper (fixture-driven)":
       op = ChannelDepositPayload(
         channel: cid, inputs: Inputs(noteIds: @[input.id]), metadata: @[],
       )
-      r = m.tryApplyChannelDeposit(cs, ServiceNotes.init(), op, sig, txHash)
+      r = m.tryApplyChannelDeposit(
+        cs, ServiceNotes.init(), op, sig, txHash, verifyZkSig)
     check r.isOk
     let
       (newMs, newCs) = r.get
