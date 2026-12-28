@@ -15,7 +15,6 @@ import
   chronos,
   results,
   stew/byteutils,
-  libp2p/[peerid, crypto/rng],
   ../chain/orphan_pool,
   ./[syncer_types, sync_client]
 
@@ -61,79 +60,38 @@ proc recordFailure*(syncer: Syncer, parentId: BlockId, now: Moment) =
   if entry[].attempts >= MaxOrphanRetries:
     syncer.orphanPool.pruneSubtree(parentId)
     syncer.orphans.retries.del(parentId)
-    syncer.orphans.triedPeers.del(parentId)
-
-proc pickPeer(syncer: Syncer, candidates: openArray[PeerId]): PeerId =
-  if syncer.sw != nil and syncer.sw.rng != nil:
-    syncer.sw.rng.pickOne(candidates).valueOr(candidates[0])
-  else:
-    candidates[0]
-
-proc nextPeer*(syncer: Syncer, parentId: BlockId): Opt[PeerId] =
-  ## Picks a random untried peer for `parentId`. Once every peer was tried,
-  ## starts a new round instead of spending an attempt on nobody.
-  let peers = if syncer.peerProvider == nil: @[] else: syncer.peerProvider()
-  if peers.len == 0:
-    return Opt.none(PeerId)
-
-  let tried = addr syncer.orphans.triedPeers.mgetOrPut(parentId, @[])
-  var candidates =
-    if tried[].len > 0:
-      peers.filterIt(it notin tried[])
-    else:
-      peers
-  if candidates.len == 0:
-    # All peers were tried: start a new round
-    tried[].setLen(0)
-    candidates = peers
-
-  let peer = syncer.pickPeer(candidates)
-  tried[].add(peer)
-  Opt.some(peer)
 
 proc fetchParent*(syncer: Syncer, parentId: BlockId) {.async: (raises: [CancelledError]).} =
   ## One download attempt for `parentId`. Resolution is read from the pool:
   ## applying the parent makes the processor take its children, which clears
   ## the missing entry.
-  let
-    pool = syncer.orphanPool
-    peer = syncer.nextPeer(parentId).valueOr:
-      debug "Orphan DBR: no peers", parentId = toHex(parentId)
-      if pool.isMissingParent(parentId):
-        syncer.recordFailure(parentId, Moment.now())
-      return
-
+  let pool = syncer.orphanPool
   defer:
     syncer.orphans.active.del(parentId)
     syncer.processor.orphanEvent.fire()
 
   if syncer.sw != nil:
     debug "Orphan DBR: requesting missing ancestor",
-      parentId = toHex(parentId), peer
-    discard await syncer.downloadBlocks(peer, targetBlock = parentId)
+      parentId = toHex(parentId)
+    discard await syncer.download_blocks(targetBlock = parentId)
 
   if pool.isMissingParent(parentId):
     debug "Orphan DBR: ancestor still missing", parentId = toHex(parentId)
     syncer.recordFailure(parentId, Moment.now())
   else:
     syncer.orphans.retries.del(parentId)
-    syncer.orphans.triedPeers.del(parentId)
 
 proc dropStaleSyncState(syncer: Syncer) =
   ## Parents resolved, pruned or evicted no longer need sync state.
-  if syncer.orphans.triedPeers.len == 0 and syncer.orphans.retries.len == 0:
+  if syncer.orphans.retries.len == 0:
     return
 
-  template dropFoundParent(table: untyped) =
-    var stale: seq[BlockId]
-    for id in table.keys:
-      if not syncer.orphanPool.isMissingParent(id):
-        stale.add(id)
-    for id in stale:
-      table.del(id)
-
-  dropFoundParent(syncer.orphans.triedPeers)
-  dropFoundParent(syncer.orphans.retries)
+  var stale: seq[BlockId]
+  for id in syncer.orphans.retries.keys:
+    if not syncer.orphanPool.isMissingParent(id):
+      stale.add(id)
+  for id in stale:
+    syncer.orphans.retries.del(id)
 
 proc runOrphanSyncLoop(syncer: Syncer) {.async: (raises: [CancelledError]).} =
   let pool = syncer.orphanPool

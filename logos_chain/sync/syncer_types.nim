@@ -25,7 +25,6 @@ type
   OrphanSync = object
     active*: Table[BlockId, Future[void]]
     retries*: Table[BlockId, OrphanFetch]
-    triedPeers*: Table[BlockId, seq[PeerId]]
 
   Syncer* = ref object
     sw*: Switch
@@ -34,6 +33,7 @@ type
     ibdFut*: Future[void].Raising([CancelledError])
     orphanLoopFut*: Future[void].Raising([CancelledError])
     peerProvider*: PeerProvider
+    discoveredPeerProvider*: PeerProvider
     orphans*: OrphanSync
 
 template consensus*(syncer: Syncer): ConsensusState = syncer.processor.consensus

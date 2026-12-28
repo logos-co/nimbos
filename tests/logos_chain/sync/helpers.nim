@@ -67,7 +67,7 @@ proc mountTestServer*(
     requestReadTimeout = RequestReadTimeout,
 ) {.raises: [LPError].} =
   ## Syncer that only serves. Its processor loop does not run.
-  let syncer = Syncer.init(sw, BlockProcessor.new(chain), protocol, nil)
+  let syncer = Syncer.init(sw, BlockProcessor.new(chain), protocol, nil, nil)
   mountCryptarchiaSyncHandler(syncer, requestReadTimeout)
 
 template withProcessor*(chain: Chain, body: untyped) =
@@ -78,21 +78,30 @@ template withProcessor*(chain: Chain, body: untyped) =
   finally:
     await bp.stop()
 
-template withClientSyncerOn*(
-    sw: Switch, clientChain: Chain, peerProvider: PeerProvider, body: untyped
+template withClientSyncerWithDiscoveredOn*(
+    sw: Switch,
+    clientChain: Chain,
+    peerProvider: PeerProvider,
+    discoveredPeerProvider: PeerProvider,
+    body: untyped,
 ) =
   ## Client syncer on the caller's switch, stopped with its processor after `body`.
   let
-    bp = BlockProcessor.new(clientChain)
-    clientSyncer {.inject.} =
-      Syncer.init(sw, bp, testChainSyncProtocol, peerProvider)
-  bp.start()
+    bp = startTestProcessor(clientChain)
+    clientSyncer {.inject.} = Syncer.init(
+      sw, bp, testChainSyncProtocol, peerProvider, discoveredPeerProvider)
   clientSyncer.startOrphanSync()
   try:
     body
   finally:
     await bp.stop()
     await clientSyncer.stop()
+
+template withClientSyncerOn*(
+    sw: Switch, clientChain: Chain, peerProvider: PeerProvider, body: untyped
+) =
+  withClientSyncerWithDiscoveredOn(
+    sw, clientChain, peerProvider, proc(): seq[PeerId] = @[], body)
 
 template withSwitches*(body: untyped) =
   ## Scope that tracks switches started via `startSwitch()` and stops them concurrently.
