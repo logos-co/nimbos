@@ -12,8 +12,7 @@ import
   std/[os, strutils],
   stew/io2,
   ./testutil,
-  ../logos_chain/conf,
-  ../logos_chain/zk/poseidon2/hasher
+  ../logos_chain/conf
 
 const
   sampleKeyHex1 = "0100000000000000000000000000000000000000000000000000000000000000"

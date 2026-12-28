@@ -14,7 +14,6 @@ import
   results,
   ../../logos_chain/chain/[block_processor, block_proposer, chain],
   ../../logos_chain/consensus/clock,
-  ../../logos_chain/core/crypto/types as cryptoTypes,
   ../../logos_chain/ledger/[ledger, pol_verifier],
   ../../logos_chain/zk/pol_lottery,
   ../logos_chain/sync/helpers,
@@ -22,6 +21,8 @@ import
   ../testutil
 
 from ../../logos_chain/core/era/schedule import epoch_length
+from ../core/mantle/test_helpers import mkTrivialSignedTransfer
+from ../ledger/test_helpers import acceptAllZkSig
 
 proc setupProposerChain(
     verifier: LeaderProofVerifier,
@@ -42,7 +43,8 @@ proc setupProposerChain(
     genesisBlk = createGenesisBlock(validTx)
     gid = blockId(genesisBlk.header)
     noteId = genesisNoteId(validTx, 0)
-  var chain = initTestChain(genesisBlk, verifier = verifier)
+  var chain = initTestChain(
+    genesisBlk, verifier = verifier, zkSigVerifier = acceptAllZkSig)
   let
     activeEpoch = chain.ledger.state(gid).expect("genesis state").epochs.activeEpoch
     utxo = activeEpoch.agedUtxos.get(noteId).expect("genesis note in agedUtxos")
@@ -106,5 +108,22 @@ suite "chain/block_proposer":
       check:
         proposed.isNone
         bp.consensus.canonicalTip.id == blockId(competingBlk.header)
+
+  asyncTest "tryProposeBlock skips spent winning aged note":
+    let
+      (prover, chain, winningSlot, keys, rng) =
+        setupProposerChain(mockVerifyLeaderProof)
+      gid = blockId(chain.genesisBlock.header)
+      spentNoteId =
+        genesisNoteId(mkValidGenesisTx(chain.genesisBlock.txs[0].hashed), 0)
+      (spendTx, _) = mkTrivialSignedTransfer(
+        [spentNoteId], [Note(value: 900_000, zkPublicKey: keys[0].pk)])
+      spendBlk = childBlock(
+        chain.genesisBlock.header, gid, SlotNumber(1), [spendTx.hashed])
+
+    withProcessor(chain):
+      check:
+        (await bp.addBlock(spendBlk, blockId(spendBlk.header))).isOk
+        (await tryProposeBlock(bp, prover, rng, keys, winningSlot)).isNone
 
 {.pop.}

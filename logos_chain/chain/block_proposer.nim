@@ -7,9 +7,9 @@
 
 ## PoL lottery scan, witness assembly, proving, and block proposal construction.
 ## Spec:
-## - [Proof of Leadership v1.1.1](https://github.com/logos-co/logos-lips/blob/663ae35d59d834784dd086cc5f14ec35e8dbecf5/docs/blockchain/raw/cryptarchia-proof-of-leadership.md)
-## - [Block Construction, Validation and Execution v1.3.0](https://github.com/logos-co/logos-lips/blob/663ae35d59d834784dd086cc5f14ec35e8dbecf5/docs/blockchain/raw/bedrock-v1.1-block-construction.md#block-proposal-construction)
-## - [Anonymous Leaders Reward v1.1.0](https://github.com/logos-co/logos-lips/blob/663ae35d59d834784dd086cc5f14ec35e8dbecf5/docs/blockchain/raw/bedrock-anonymous-leaders-reward.md#voucher-creation-and-inclusion)
+## - [Proof of Leadership v1.1.1](https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/cryptarchia-proof-of-leadership.md)
+## - [Block Construction, Validation and Execution v1.3.0](https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/bedrock-v1.1-block-construction.md#proposal-construction)
+## - [Anonymous Leaders Reward v1.1.0](https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/bedrock-anonymous-leaders-reward.md#voucher-creation-and-inclusion)
 
 {.push raises: [], gcsafe.}
 
@@ -17,13 +17,13 @@ import
   bearssl/rand,
   chronos, chronicles,
   stew/byteutils,
-  libp2p/crypto/crypto as libp2pCrypto,
   libp2p/crypto/ed25519/ed25519,
   ../core/types,
-  ../core/crypto/types as cryptoTypes,
   ../ledger/[ledger, pol_verifier],
   ../zk/[pol_lottery, prover],
   ./[block_processor, proposal]
+
+from libp2p/crypto/rng import newBearSslRng
 
 logScope:
   topics = "block_proposer"
@@ -73,7 +73,7 @@ proc tryProposeBlock*(
     for keyPair in leaderKeys:
       if entry.utxo.note.zkPublicKey != keyPair.pk:
         continue
-      if not evalLottery(
+      if noteId notin latestUtxos or not evalLottery(
           activeEpoch.nonce,
           uint64(slot),
           noteId,
@@ -81,7 +81,7 @@ proc tryProposeBlock*(
           entry.utxo.note.value,
           activeEpoch.lottery0,
           activeEpoch.lottery1):
-        continue
+        break
 
       let
         edPair = EdKeyPair.random(newBearSslRng(rng))
@@ -96,15 +96,14 @@ proc tryProposeBlock*(
           keyPair.sk,
           edPair.pubkey,
         ).valueOr:
-          # Note was spent or missing from latestUtxos; keep scanning.
-          continue
+          break
         proveOut = (await prover.prove(ProveInput(
           circuit: Circuit.Pol,
           polInput: witnessInput,
         ))).valueOr:
           warn "PoL proof generation failed",
             slot, noteId = byteutils.toHex(encodeFieldElement(noteId)), err = $error
-          continue
+          break
 
       if bp.currentWallclockSlot() != slot or bp.consensus.canonicalTip.id != tipInfo.id:
         debug "Aborting proposal after proving: slot rolled over or tip changed",

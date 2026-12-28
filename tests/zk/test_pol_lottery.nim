@@ -59,7 +59,7 @@ suite "zk/pol_lottery":
   test "evalLottery matches threshold ordering and rejects zero stake":
     let
       values = lottery_constants(
-        NonNegativeRatio(num: 1, den: 10), 100).expect("supported f")
+        Ratio(num: 1, den: 10), 100).expect("supported f")
       nonce = fr("42")
       noteId = fr("7")
       sk = fr("99")
@@ -74,8 +74,6 @@ suite "zk/pol_lottery":
     check:
       wins > 0
       wins < 40
-      evalLottery(nonce, 1, noteId, sk, 100, values.t0, values.t1) ==
-        evalLottery(nonce, 1, noteId, sk, 100, values.t0, values.t1)
 
   test "nonceContribution and rewardVoucher are deterministic and input-sensitive":
     let

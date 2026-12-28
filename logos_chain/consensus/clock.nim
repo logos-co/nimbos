@@ -24,6 +24,11 @@ proc nowWallclockSeconds*(): WallclockSeconds =
   ## Returns current system time in wallclock seconds (non-negative unix timestamp).
   uint64(max(getTime().toUnix(), 0'i64))
 
+proc nowWallclockMillis*(): uint64 =
+  ## Current system time in non-negative unix milliseconds.
+  let t = getTime()
+  uint64(max(t.toUnix() * 1000 + t.nanosecond div 1_000_000, 0'i64))
+
 func slotInEpoch*(
     eras: EraSchedule, epoch: EpochNumber, offset: uint64): SlotNumber =
   ## The slot `offset` slots after the first slot of `epoch`, for an offset
@@ -53,5 +58,15 @@ func nonceSnapshot*(eras: EraSchedule, epoch: EpochNumber): SlotNumber =
   let previous = epoch - 1
   eras.slotInEpoch(
     previous, eras.epochSchedule(previous).nonceContributionPeriod)
+
+func msUntilSlot*(
+    eras: EraSchedule, nowMs: uint64, targetSlot: SlotNumber): uint64 =
+  ## Milliseconds from `nowMs` until `targetSlot` begins (`0` if already at or past).
+  let
+    n = eras.era_of_slot(targetSlot)
+    targetSec = eras.start_time_of_era(n) +
+      (targetSlot - eras.first_slot_of_era(n)) * eras.slot_length(n)
+    targetMs = targetSec * 1000'u64
+  if targetMs > nowMs: targetMs - nowMs else: 0'u64
 
 {.pop.}

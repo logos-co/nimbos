@@ -232,34 +232,22 @@ proc onSlotStart(
     warn "Failed to broadcast proposed block",
       slot, blockId = byteutils.toHex(id), err = error
 
-func slotStartTime(eras: EraSchedule, slot: SlotNumber): uint64 =
-  let n = eras.era_of_slot(slot)
-  eras.start_time_of_era(n) +
-    (slot - eras.first_slot_of_era(n)) * eras.slot_length(n)
-
 proc runSlotLoop(node: LBNode): Future[void] {.async: (raises: [CancelledError]).} =
   info "Scheduling first slot action"
   template eras: EraSchedule = chainLedger.config(node.processor.ledger).eras
-  var lastAttemptedSlot = Opt.none(SlotNumber)
+  var nextSlot: SlotNumber = 0
 
   while true:
     let
-      nowSec = nowWallclockSeconds()
-      currentSlot = eras.slot_of_time(nowSec).valueOr:
-        await sleepAsync(chronos.seconds(int64(eras.start_time_of_era(0) - nowSec)))
-        continue
-    if lastAttemptedSlot.isNone or currentSlot > lastAttemptedSlot.get:
-      lastAttemptedSlot = Opt.some(currentSlot)
-      await onSlotStart(node, currentSlot)
+      nowMs = nowWallclockMillis()
+      waitMs = eras.msUntilSlot(nowMs, nextSlot)
+    if waitMs > 0:
+      await sleepAsync(chronos.milliseconds(int64(waitMs)))
+      continue
 
-    let
-      afterSec = nowWallclockSeconds()
-      afterSlot = eras.slot_of_time(afterSec).valueOr:
-        await sleepAsync(chronos.seconds(int64(eras.start_time_of_era(0) - afterSec)))
-        continue
-      nextSlotTime = slotStartTime(eras, afterSlot + 1)
-      waitSec = if nextSlotTime > afterSec: int64(nextSlotTime - afterSec) else: 1'i64
-    await sleepAsync(chronos.seconds(waitSec))
+    let currentSlot = eras.slot_of_time(nowMs div 1000).get(0)
+    nextSlot = currentSlot + 1
+    await onSlotStart(node, currentSlot)
 
 proc onSecond(node: LBNode, time: Moment) =
   # Nim GC metrics (for the main thread)

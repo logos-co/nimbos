@@ -16,9 +16,10 @@ import
   ../../logos_chain/core/types,
   ../../logos_chain/core/mantle/utxo,
   ../../logos_chain/ledger/[pol_verifier, utxo_store],
-  ../core/mantle/test_helpers as mantle_test_helpers,
   ./test_helpers as ledger_test_helpers,
   ../zk/snarkjs_helpers
+
+from ../core/mantle/test_helpers import mkUtxo
 
 const
   testsDir = currentSourcePath.rsplit({os.DirSep, os.AltSep}, 1)[0]
