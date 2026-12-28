@@ -138,12 +138,13 @@ func isAncestor*(localTree: LocalTree, ancestor: BlockId,
     descendant: BlockId): bool =
   if ancestor == descendant:
     return localTree.hasBlock(ancestor)
-  localTree.blocksById.withValue(descendant, start):
-    var n = start.parent
-    while n != nil:
-      if n.id == ancestor:
-        return true
-      n = n.parent
+  localTree.blocksById.withValue(ancestor, ancPtr):
+    localTree.blocksById.withValue(descendant, descPtr):
+      let anc {.cursor.} = ancPtr[]
+      var n {.cursor.} = descPtr[]
+      while n != nil and n.height > anc.height:
+        n = n.parent
+      return n == anc
   false
 
 func lcaBlockIdAndHeight*(

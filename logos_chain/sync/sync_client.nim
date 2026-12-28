@@ -310,9 +310,10 @@ proc probeDownloadPeer(
       blkOpt = (await readDownloadFrame(conn, peer, blocksRead, streamTimeout)).valueOr:
         return Opt.none(OpenedDownloadStream)
       blk = blkOpt.valueOr:
-        if blocksRead > 0 and prevId != syncer.consensus.canonicalTip.id:
+        if blocksRead > 0:
           let h = syncer.consensus.blockHeight(prevId).valueOr(0)
-          if h > probedCursor.height:
+          if h > probedCursor.height and
+              not syncer.consensus.isAncestor(prevId, syncer.consensus.canonicalTip.id):
             probedCursor.id = prevId
             probedCursor.height = h
         debug "Sync download first frame had no blocks", peer, blocksRead

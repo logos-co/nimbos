@@ -60,6 +60,9 @@ func parentOf*(cs: ConsensusState, id: BlockId): Opt[BlockId] =
 func blockHeight*(cs: ConsensusState, id: BlockId): Opt[BlockNumber] =
   cs.localTree.blockHeight(id)
 
+func isAncestor*(cs: ConsensusState, ancestor, descendant: BlockId): bool =
+  cs.localTree.isAncestor(ancestor, descendant)
+
 func lcaBlockIdAndHeight*(
     cs: ConsensusState, a, b: BlockId,
 ): Opt[(BlockId, BlockNumber)] =
