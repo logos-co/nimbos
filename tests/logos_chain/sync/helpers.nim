@@ -76,20 +76,6 @@ template withProcessor*(chain: Chain, body: untyped) =
   finally:
     await bp.stop()
 
-proc startTestClientSyncer(
-    sw: Switch,
-    clientChain: Chain,
-    peerProvider: PeerProvider,
-    discoveredPeerProvider: PeerProvider,
-): (BlockProcessor, Syncer) =
-  let
-    bp = BlockProcessor.new(clientChain)
-    syncer = Syncer.init(
-      sw, bp, testChainSyncProtocol, peerProvider, discoveredPeerProvider)
-  bp.start()
-  syncer.startOrphanSync()
-  (bp, syncer)
-
 template withClientSyncerWithDiscoveredOn*(
     sw: Switch,
     clientChain: Chain,
@@ -99,10 +85,10 @@ template withClientSyncerWithDiscoveredOn*(
 ) =
   ## Client syncer on the caller's switch, stopped with its processor after `body`.
   let
-    pair = startTestClientSyncer(
-      sw, clientChain, peerProvider, discoveredPeerProvider)
-    bp = pair[0]
-    clientSyncer {.inject.} = pair[1]
+    bp = startTestProcessor(clientChain)
+    clientSyncer {.inject.} = Syncer.init(
+      sw, bp, testChainSyncProtocol, peerProvider, discoveredPeerProvider)
+  clientSyncer.startOrphanSync()
   try:
     body
   finally:

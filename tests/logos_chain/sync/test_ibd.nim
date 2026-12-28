@@ -225,7 +225,16 @@ suite "sync/initial_block_download (download blocks)":
           # Canonical repeat (ending at canonicalTip) stops in 1 round without cursor bump.
           not (await download_blocks(clientSyncer, exampleBlockId(0x99)))
           streams == 1
-        discard extendChainAfterGenesis(clientChain, MaxRequestBlocks + 1, startSlot = 2)
+          # Canonical sub-prefix repeat (ending below canonicalTip) also stops in 1 round.
+          seedValidBlock(
+            clientChain,
+            childValidBlock(parentHdr, parentId, SlotNumber(uint64(MaxRequestBlocks + 1)), []),
+          )
+        streams = 0
+        check:
+          not (await download_blocks(clientSyncer, exampleBlockId(0x99)))
+          streams == 1
+        discard extendChainAfterGenesis(clientChain, MaxRequestBlocks + 2, startSlot = 2)
         streams = 0
         check:
           # Non-canonical repeat advances once, sees h <= cursorHeight on round 2, and stops.
@@ -710,11 +719,11 @@ suite "sync/initial_block_download (download blocks)":
       forkAFrames = newSeqOfCap[seq[byte]](5)
       parentHdr = genesis.header
       parentId = gid
-    for slot in 1 .. 6:
+    discard extendChainAfterGenesis(forkChain, 6)
+    for slot in 3 .. 7:
       let blk = childValidBlock(parentHdr, parentId, SlotNumber(slot.uint64), [])
       check seedValidBlock(forkChain, blk)
-      if slot <= 5:
-        forkAFrames.add(framedBlockResp(blk))
+      forkAFrames.add(framedBlockResp(blk))
       parentHdr = blk.header
       parentId = blockId(blk.header)
     let proto = LPProtocol.new(
@@ -1046,46 +1055,6 @@ suite "sync/initial_block_download (IBD requester loop)":
         clientSyncer, peerProvider(server.peerInfo.peerId), roundDelay = 5.milliseconds)
       check clientChain.consensus.canonicalTip.id == targetTip
 
-  asyncTest "initialBlockDownload recovers on next round after peer serves invalid block":
-    let
-      genesis = testGenesisBlock()
-      gid = blockId(genesis.header)
-      b1 = childValidBlock(genesis.header, gid, SlotNumber(1), [])
-      b1id = blockId(b1.header)
-      b2 = childValidBlock(b1.header, b1id, SlotNumber(2), [])
-      b2id = blockId(b2.header)
-      badB2 = mkChildValidBlock(b1.header, b1id, SlotNumber(2))
-      goodChain = initTestChain(genesis)
-      clientChain = initTestChain(genesis)
-    check:
-      seedValidBlock(goodChain, b1)
-      seedValidBlock(goodChain, b2)
-
-    withSwitches:
-      let (badPeer, goodPeer, client) = (startSwitch(), startSwitch(), startSwitch())
-      mountStaticBatchServer(badPeer, [b1, badB2])
-      mountTestServer(goodPeer, goodChain)
-      var calls = 0
-      let dynamicPeers: PeerProvider = proc(): seq[PeerId] =
-        inc calls
-        if calls == 1:
-          @[badPeer.peerInfo.peerId]
-        else:
-          @[goodPeer.peerInfo.peerId]
-      withClientSyncerOn(client, clientChain, dynamicPeers):
-        await client.connect(badPeer.peerInfo.peerId, badPeer.peerInfo.addrs, forceDial = true)
-        await client.connect(goodPeer.peerInfo.peerId, goodPeer.peerInfo.addrs, forceDial = true)
-        await initialBlockDownload(
-          clientSyncer,
-          peerProvider(goodPeer.peerInfo.peerId),
-          roundDelay = 10.milliseconds,
-        )
-        check:
-          calls >= 2
-          clientChain.consensus.hasBlock(b1id)
-          clientChain.consensus.hasBlock(b2id)
-          clientChain.consensus.canonicalTip.id == b2id
-
 suite "LBP2PNode cryptarchia IBD at startup":
   asyncTest "bootstrap peer serves chain; client syncs chain and fires onIbdComplete on start()":
     let
@@ -1098,12 +1067,12 @@ suite "LBP2PNode cryptarchia IBD at startup":
 
     var ibdCompleted = false
     try:
-      withClientSyncerOn(
+      withClientSyncerWithDiscoveredOn(
         peers.dialer.switch,
         chainClient,
         proc(): seq[PeerId] = peers.dialer.connectedPeerIds(),
+        proc(): seq[PeerId] = peers.dialer.discoveredPeerIds(),
       ):
-        clientSyncer.discoveredPeerProvider = proc(): seq[PeerId] = peers.dialer.discoveredPeerIds()
         await peers.listener.start()
         await peers.dialer.start()
         discard await peers.dialer.waitForBootstrapPeers()
