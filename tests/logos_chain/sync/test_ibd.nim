@@ -44,6 +44,15 @@ proc framedBlockResp(blk: ValidBlock): seq[byte] =
   except BincodeError as exc:
     raiseAssert exc.msg
 
+proc framedNoMoreResp(): seq[byte] =
+  try:
+    addPrefixLengthToPayload(encode(
+      DownloadBlocksResponse(kind: dbrNoMoreBlocks),
+      cryptarchiaSyncBincodeConfig,
+    ))
+  except BincodeError as exc:
+    raiseAssert exc.msg
+
 proc awaitRemoteReset(
     conn: Connection, resetEvent: AsyncEvent
 ) {.async: (raises: [CancelledError]).} =
@@ -64,15 +73,9 @@ proc mountStaticBatchServer(
     waitFor: AsyncEvent = nil,
 ) {.raises: [LPError].} =
   var frames = newSeqOfCap[seq[byte]](blks.len + 1)
-  try:
-    for blk in blks:
-      frames.add(framedBlockResp(blk))
-    frames.add(addPrefixLengthToPayload(encode(
-      DownloadBlocksResponse(kind: dbrNoMoreBlocks),
-      cryptarchiaSyncBincodeConfig,
-    )))
-  except BincodeError as exc:
-    raiseAssert exc.msg
+  for blk in blks:
+    frames.add(framedBlockResp(blk))
+  frames.add(framedNoMoreResp())
   let lp = LPProtocol.new(
     codecs = @[testChainSyncProtocol],
     handler = proc(conn: Connection, proto: string) {.async: (raises: [CancelledError]).} =
@@ -636,44 +639,49 @@ suite "sync/initial_block_download (download blocks)":
     var
       batch = 0
       fastCalls = 0
+    proc seededForkChain(): Chain =
+      var chain = initTestChain(genesis, securityParam = 10)
+      discard extendChainAfterGenesis(chain, 5)
+      for blk in [b1, b2, b3]:
+        check chain.tryApplyBlock(Block(header: blk.header, signature: blk.signature)).isOk
+      chain
+
     withSwitches:
-      let (cappedPeer, nextPeer, fastPeer, fullPeer, client) = (
-        startSwitch(), startSwitch(), startSwitch(), startSwitch(), startSwitch(),
+      let (cappedPeer, nextPeer, fullPeer, client) = (
+        startSwitch(), startSwitch(), startSwitch(), startSwitch(),
       )
-      mountStaticBatchServer(cappedPeer, [b1, b2])
-      mountStaticBatchServer(nextPeer, [b3, b4])
       mountStaticBatchServer(
-        fastPeer, [b1, b2],
+        cappedPeer, [b1, b2],
         onStream = (proc() {.gcsafe, raises: [].} = inc fastCalls),
         onReset = fastReset,
       )
+      mountStaticBatchServer(nextPeer, [b3, b4])
       mountStaticBatchServer(fullPeer, [b1, b2, b3, b4], waitFor = fastReset)
-      for peer in [cappedPeer, nextPeer, fastPeer, fullPeer]:
+      for peer in [cappedPeer, nextPeer, fullPeer]:
         await client.connect(peer.peerInfo.peerId, peer.peerInfo.addrs, forceDial = true)
 
       # 1. Alone against a 2-block cap (< MaxRequestBlocks), client advances past b1..b3 to b4.
       block:
-        var clientChain = initTestChain(genesis, securityParam = 10)
-        discard extendChainAfterGenesis(clientChain, 5)
-        for blk in [b1, b2, b3]:
-          check clientChain.tryApplyBlock(Block(header: blk.header, signature: blk.signature)).isOk
-        let peers: PeerProvider = proc(): seq[PeerId] =
-          inc batch
-          if batch == 1: @[cappedPeer.peerInfo.peerId] else: @[nextPeer.peerInfo.peerId]
+        let
+          clientChain = seededForkChain()
+          peers: PeerProvider = proc(): seq[PeerId] =
+            inc batch
+            if batch == 1: @[cappedPeer.peerInfo.peerId] else: @[nextPeer.peerInfo.peerId]
         withClientSyncerOn(client, clientChain, peers):
           check:
             await download_blocks(clientSyncer, b4id)
             batch == 2
+            fastCalls == 1
             clientChain.consensus.hasBlock(b4id)
+            await fastReset.wait().withTimeout(2.seconds)
 
       # 2. Fast already-applied batch must not preempt a slower peer serving new blocks.
+      fastReset.clear()
+      fastCalls = 0
       block:
-        var clientChain = initTestChain(genesis, securityParam = 10)
-        discard extendChainAfterGenesis(clientChain, 5)
-        for blk in [b1, b2, b3]:
-          check clientChain.tryApplyBlock(Block(header: blk.header, signature: blk.signature)).isOk
+        let clientChain = seededForkChain()
         withClientSyncerOn(
-          client, clientChain, peerProvider(fastPeer.peerInfo.peerId, fullPeer.peerInfo.peerId)
+          client, clientChain, peerProvider(cappedPeer.peerInfo.peerId, fullPeer.peerInfo.peerId)
         ):
           check:
             await download_blocks(clientSyncer, b4id)
@@ -694,71 +702,58 @@ suite "sync/initial_block_download (download blocks)":
       b3id = blockId(b3.header)
       b4 = childValidBlock(b3.header, b3id, SlotNumber(5), [])
       b4id = blockId(b4.header)
-      noMoreFrame =
-        try:
-          addPrefixLengthToPayload(encode(
-            DownloadBlocksResponse(kind: dbrNoMoreBlocks),
-            cryptarchiaSyncBincodeConfig,
-          ))
-        except BincodeError as exc:
-          raiseAssert exc.msg
-      b1Frame = framedBlockResp(b1)
-      b2Frame = framedBlockResp(b2)
+      noMoreFrame = framedNoMoreResp()
       forkChain = initTestChain(genesis, securityParam = 10)
     var
       round = 0
       activeProcessor: BlockProcessor
-      forkAPrefix = newSeqOfCap[ValidBlock](5)
+      forkAFrames = newSeqOfCap[seq[byte]](5)
       parentHdr = genesis.header
       parentId = gid
     for slot in 1 .. 6:
       let blk = childValidBlock(parentHdr, parentId, SlotNumber(slot.uint64), [])
       check seedValidBlock(forkChain, blk)
       if slot <= 5:
-        forkAPrefix.add(blk)
+        forkAFrames.add(framedBlockResp(blk))
       parentHdr = blk.header
       parentId = blockId(blk.header)
-    let midBatchProto = LPProtocol.new(
+    let proto = LPProtocol.new(
       codecs = @[testChainSyncProtocol],
       handler = proc(conn: Connection, proto: string) {.async: (raises: [CancelledError]).} =
         defer:
           await noCancel conn.close()
         if (await readCryptarchiaPrefixedInner(conn, MaxSyncRequestWireSize)).isNone:
           return
+        inc round
         try:
-          await writeCryptarchiaFramed(conn, b1Frame)
-          doAssert waitUntil(forkChain.consensus.hasBlock(b1id))
-          doAssert (await activeProcessor.addBlock(b2Blk, b2id)).isOk
-          doAssert (await activeProcessor.addBlock(b3Blk, b3id)).isOk
-          await writeCryptarchiaFramed(conn, b2Frame)
+          case round
+          of 1:
+            for frame in forkAFrames:
+              await writeCryptarchiaFramed(conn, frame)
+          of 2:
+            await writeCryptarchiaFramed(conn, framedBlockResp(b1))
+            doAssert waitUntil(forkChain.consensus.hasBlock(b1id))
+            doAssert (await activeProcessor.addBlock(b2Blk, b2id)).isOk
+            doAssert (await activeProcessor.addBlock(b3Blk, b3id)).isOk
+            await writeCryptarchiaFramed(conn, framedBlockResp(b2))
+          of 3:
+            await writeCryptarchiaFramed(conn, framedBlockResp(b3))
+          else:
+            await writeCryptarchiaFramed(conn, framedBlockResp(b4))
           await writeCryptarchiaFramed(conn, noMoreFrame)
         except LPStreamError:
           discard
     )
-    midBatchProto.started = true
+    proto.started = true
 
     withSwitches:
-      let (tallForkPeer, midBatchPeer, oneBlockPeer, finalPeer, client) = (
-        startSwitch(), startSwitch(), startSwitch(), startSwitch(), startSwitch(),
-      )
-      mountStaticBatchServer(tallForkPeer, forkAPrefix)
-      midBatchPeer.mount(midBatchProto)
-      mountStaticBatchServer(oneBlockPeer, [b3])
-      mountStaticBatchServer(finalPeer, [b4])
-      for peer in [tallForkPeer, midBatchPeer, oneBlockPeer, finalPeer]:
-        await client.connect(peer.peerInfo.peerId, peer.peerInfo.addrs, forceDial = true)
-
+      let (server, client) = (startSwitch(), startSwitch())
+      server.mount(proto)
+      await client.connect(server.peerInfo.peerId, server.peerInfo.addrs, forceDial = true)
       # Round 1 inflates cursorHeight to 5 on fork A; round 2 applies [b1, b2] with b2
       # concurrently AlreadyApplied (snapping cursorHeight to 2); round 3 advances past a
       # 1-block AlreadyApplied batch [b3] (height 3 < 5); round 4 delivers b4.
-      let peers: PeerProvider = proc(): seq[PeerId] =
-        inc round
-        case round
-        of 1: @[tallForkPeer.peerInfo.peerId]
-        of 2: @[midBatchPeer.peerInfo.peerId]
-        of 3: @[oneBlockPeer.peerInfo.peerId]
-        else: @[finalPeer.peerInfo.peerId]
-      withClientSyncerOn(client, forkChain, peers):
+      withClientSyncerOn(client, forkChain, peerProvider(server.peerInfo.peerId)):
         activeProcessor = clientSyncer.processor
         check:
           await download_blocks(clientSyncer, b4id)

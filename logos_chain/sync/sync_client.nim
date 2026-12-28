@@ -29,7 +29,7 @@ const
   GetTipTimeout = 5.seconds
     ## Per-peer deadline for a `GetTip` exchange during IBD.
   DownloadStreamTimeout = 10.seconds
-    ## Per-step deadline for dialing, writing, and reading each sync stream frame.
+    ## Deadline for opening a sync stream and reading each response frame.
   IbdRoundDelay = 1.seconds
     ## Delay between rounds of Initial Block Download (`T_round` in spec).
   MaxTipRetries = 4
@@ -143,15 +143,11 @@ proc buildFramedDownloadReq(
     debug "Sync download serialize failed", exc = exc.msg
     Opt.none(seq[byte])
 
-proc openDownloadStream(
+proc openDownloadConn(
     syncer: Syncer,
     peer: PeerId,
     framedReq: seq[byte],
-    timeout: Duration,
 ): Future[Opt[Connection]] {.async: (raises: [CancelledError]).} =
-  if timeout <= ZeroDuration:
-    debug "Sync download timed out", peer, timeout
-    return Opt.none(Connection)
   let addrs = syncer.sw.peerStore[AddressBook][peer]
   debug "Sync download dialing",
     peer,
@@ -161,11 +157,7 @@ proc openDownloadStream(
     try:
       # Omit forceDial so ConnManager enforces maxPeers and dial backoff;
       # discovered peers won't be dialed if the pool is already full at maxPeers.
-      let dialFut = syncer.sw.dial(peer, addrs, @[syncer.chainSyncProtocol])
-      if not await dialFut.withTimeout(timeout):
-        debug "Sync download dial timed out", peer, timeout
-        return Opt.none(Connection)
-      await dialFut
+      await syncer.sw.dial(peer, addrs, @[syncer.chainSyncProtocol])
     except DialFailedError as exc:
       debug "Sync download dial failed", peer, exc = exc.msg, peerConnected = syncer.sw.isConnected(peer)
       return Opt.none(Connection)
@@ -175,11 +167,7 @@ proc openDownloadStream(
     if not ready:
       await noCancel conn.reset()
   try:
-    let writeFut = writeCryptarchiaFramed(conn, framedReq)
-    if not await writeFut.withTimeout(timeout):
-      debug "Sync download write timed out", peer, timeout
-      return Opt.none(Connection)
-    await writeFut
+    await writeCryptarchiaFramed(conn, framedReq)
     await conn.closeWrite()
     debug "Sync download write ok", peer, framedBytes = framedReq.len
     ready = true
@@ -187,6 +175,21 @@ proc openDownloadStream(
   except LPStreamError as exc:
     debug "Sync download exchange failed", peer, exc = exc.msg
     Opt.none(Connection)
+
+proc openDownloadStream(
+    syncer: Syncer,
+    peer: PeerId,
+    framedReq: seq[byte],
+    timeout: Duration,
+): Future[Opt[Connection]] {.async: (raises: [CancelledError]).} =
+  if timeout <= ZeroDuration:
+    debug "Sync download timed out", peer, timeout
+    return Opt.none(Connection)
+  let fut = openDownloadConn(syncer, peer, framedReq)
+  if not await fut.withTimeout(timeout):
+    debug "Sync download timed out", peer, timeout
+    return Opt.none(Connection)
+  await fut
 
 type
   DownloadFrameError {.pure.} = enum
@@ -476,8 +479,12 @@ proc download_blocks*(
       debug "Sync: target already local", targetBlock = sbyteutils.toHex(targetBlock)
       return true
 
+    let peers = select_peers(syncer)
+    if peers.len == 0:
+      debug "Sync: no eligible download peers", targetBlock = sbyteutils.toHex(targetBlock)
+      return false
+
     let
-      peers = select_peers(syncer)
       framedReq = buildFramedDownloadReq(syncer.consensus, targetBlock, latestDownloadedId).valueOr:
         return false
       probedCursor = ProbeCursor(height: cursorHeight)
