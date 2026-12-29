@@ -31,6 +31,7 @@ func total_stake_inference*(
   # β above 1 the numerator can be negative. The code keeps the positive and
   # the negative terms apart in unsigned 256-bit integers, and a numerator
   # of 0 or less gives 1. Each value is below 2^193.
+  doAssert period > 0 and f.num > 0 and beta.den > 0
   let
     fPeriod = f.num.u256 * period.u256
     denominator = beta.den.u256 * fPeriod

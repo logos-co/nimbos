@@ -13,6 +13,8 @@ import
   ../../logos_chain/ledger/epoch_state,
   ./test_helpers
 
+from ../../logos_chain/core/utils import Ratio
+
 const mainnetF = Ratio(num: 1, den: 30)
 
 suite "ledger/epoch_state":
@@ -91,6 +93,14 @@ suite "ledger/epoch_state":
     check:
       t.advanceEpochs(5, fe(9), testLedgerConfig).error == InvalidSlot
       t.advanceEpochs(3, fe(9), testLedgerConfig).error == InvalidSlot
+
+  # Fails when the check is missing: epoch `newEpoch + 1` then wraps to 0.
+  test "advanceEpochs rejects a slot of the last epoch":
+    # An epoch has 100 slots. Epoch 2^32 − 1 starts at slot 429_496_729_500.
+    let t = genesisEpochTracker(fe(7), fe(9), 1000, testLedgerConfig).expect(
+      "supported f")
+    check t.advanceEpochs(429_496_729_500'u64, fe(9), testLedgerConfig).error ==
+      InvalidSlot
 
   test "the previous nonce follows the rotation rule":
     # Epoch length 100, nonce snapshot at slot 60 of each epoch. The block at

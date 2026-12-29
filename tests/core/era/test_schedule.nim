@@ -62,6 +62,19 @@ suite "core/era/schedule":
         [(0'u32, longEpochs), (4_294_967_295'u32, validRecord)], genesisId, 0).error ==
       ScheduleError(kind: ScheduleErrorKind.BoundaryOverflow, era: 1)
 
+  test "init rejects a start time past uint64":
+    # Era 1 starts one epoch after the start time 2^64 − 1.
+    check EraSchedule.init(
+        [(0'u32, validRecord), (1'u32, validRecord)], genesisId, high(uint64)).error ==
+      ScheduleError(kind: ScheduleErrorKind.BoundaryOverflow, era: 1)
+
+  test "first_slot_of_epoch gives none for a slot past uint64":
+    # Epochs of 12_884_901_000 slots, as in the first-slot test above.
+    let s = EraSchedule.init(
+      [(0'u32, timedRecord([1'u8, 1, 1], 4_294_967, Ratio(num: 1, den: 1000), 1))],
+      genesisId, 0).expect("valid schedule")
+    check s.first_slot_of_epoch(high(EpochNumber)) == Opt.none(SlotNumber)
+
   # Fails on a wrong tag, width or order. The vectors come from the fork
   # digest formula of Bedrock Eras, run in Python with `hashlib.blake2b`.
   test "era_digest and fork_digest match the known digest vectors":

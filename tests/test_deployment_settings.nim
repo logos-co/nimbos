@@ -15,7 +15,7 @@ import
   ../logos_chain/conf,
   ../logos_chain/core/types,
   ../logos_chain/deployment/deployment_settings,
-  ./deployment_test_helpers
+  ./[deployment_test_helpers, testutil]
 
 const
   testsDir = currentSourcePath.rsplit({os.DirSep, os.AltSep}, 1)[0]
@@ -30,17 +30,11 @@ proc parse(text: string): Result[DeploymentSettings, string] =
 
 let canonical = parse(configText).expect("valid deployment settings")
 
-proc writeFiles(files: openArray[(string, string)]): string =
-  ## A new folder that holds `files`, each a relative path and its text.
-  let folder = getTempDir() / "nimbos-deployment-include"
-  try:
-    os.removeDir(folder)
-  except OSError:
-    discard
+proc writeFiles(folder: string, files: openArray[(string, string)]) =
+  ## Writes `files` into `folder`, each a relative path and its text.
   for (name, text) in files:
     io2.createPath((folder / name).parentDir).expect("folder")
     io2.writeFile(folder / name, text).expect("file")
-  folder
 
 func withEraInclude(path: string): string =
   ## The canonical file with the record of era 0 replaced by `!include path`.
@@ -99,7 +93,6 @@ suite "deployment-settings":
     c.deploymentSettingsFile = InputFile(deploymentSettingsPath)
     let r = loadDeploymentSettings(c.deploymentSettingsFile)
     check:
-      r.isOk
       r.get.protocolNames.identifyProtocolName ==
         "/logos-blockchain-standalone-local/identify/1.0.0"
 
@@ -164,15 +157,11 @@ suite "deployment-settings":
   # A file in the shape before eras has flat fields and no `eras`.
   test "parseDeploymentSettings rejects a file without eras":
     let r = parse(configText.replace("eras:\n", "old:\n"))
-    check:
-      r.isErr
-      "missing top-level section: eras" in r.error
+    check "missing top-level section: eras" in r.error
 
   test "parseDeploymentSettings: missing field of the era record":
     let r = parse(configText.replace("      uncle_reference_window_in_block: 12\n", ""))
-    check:
-      r.isErr
-      "cryptarchia.uncle_reference_window_in_block (in eras.0)" in r.error
+    check "cryptarchia.uncle_reference_window_in_block (in eras.0)" in r.error
 
   test "parseDeploymentSettings: network not a mapping":
     let
@@ -180,9 +169,7 @@ suite "deployment-settings":
       last = configText.find("cryptarchia:\n  gossipsub")
       r = parse(configText[0 ..< first] & "network: not a mapping\n" &
         configText[last .. ^1])
-    check:
-      r.isErr
-      "expected top-level section 'network' to be a mapping" in r.error
+    check "expected top-level section 'network' to be a mapping" in r.error
 
   test "parseDeploymentSettings: non-scalar protocol names":
     for line in [
@@ -190,9 +177,7 @@ suite "deployment-settings":
         "  chain_sync_protocol_name: /", "  pubsub_topic: /",
         "  gossipsub_protocol: /"]:
       let r = parse(configText.replace(line, line[0 ..< line.find(':') + 1] & " [/]\n  x: /"))
-      check:
-        r.isErr
-        "missing or non-scalar" in r.error
+      check "missing or non-scalar" in r.error
 
   test "validateDeploymentSettings: empty kademlia string":
     let ds = parse(configText.replace(
@@ -213,36 +198,26 @@ suite "deployment-settings":
 
   test "parseDeploymentSettings: genesis header still uses block_root":
     let r = parse(configText.replace("body_root:", "block_root:"))
-    check:
-      r.isErr
-      "block_root was renamed to body_root" in r.error
+    check "block_root was renamed to body_root" in r.error
 
   test "parseDeploymentSettings: genesis block with a non-empty uncle list":
     let r = parse(configText.replace("uncle_headers: []", "uncle_headers: [x]"))
-    check:
-      r.isErr
-      "uncle_headers must be an empty sequence" in r.error
+    check "uncle_headers must be an empty sequence" in r.error
 
   test "parseDeploymentSettings: mismatched genesis header body_root":
     let
       bodyRoot = configText.find("body_root: ") + "body_root: ".len
       r = parse(configText[0 ..< bodyRoot] & repeat('0', 64) &
         configText[bodyRoot + 64 .. ^1])
-    check:
-      r.isErr
-      "genesis_block.header does not match" in r.error
+    check "genesis_block.header does not match" in r.error
 
   test "parseDeploymentSettings: mismatched genesis header slot":
     let r = parse(configText.replace("      slot: 0", "      slot: 1"))
-    check:
-      r.isErr
-      "genesis_block.header does not match" in r.error
+    check "genesis_block.header does not match" in r.error
 
   test "parseDeploymentSettings: invalid genesis transaction rejected eagerly":
     let r = parse(configText.replace("opcode: 0", "opcode: 99"))
-    check:
-      r.isErr
-      "unsupported opcode" in r.error
+    check "unsupported opcode" in r.error
 
   # Fails when a genesis reader parses the text without the integer rule.
   test "parseDeploymentSettings: quoted opcode and zero-padded note value rejected":
@@ -250,16 +225,12 @@ suite "deployment-settings":
       opcode = parse(configText.replace("opcode: 0", "opcode: '0'"))
       value = parse(configText.replace("value: 100000", "value: 0100000"))
     check:
-      opcode.isErr
       "expected an opcode 0..255" in opcode.error
-      value.isErr
       "invalid unsigned integer" in value.error
 
   test "parseDeploymentSettings names the era and the rule of an invalid record":
     let r = parse(configText.replace("denominator: 20", "denominator: 0"))
-    check:
-      r.isErr
-      "eras: entry 0: ZeroDenominator" in r.error
+    check "eras: entry 0: ZeroDenominator" in r.error
 
   test "parseDeploymentSettings reads cryptarchia.genesis_pool":
     let r = parse(configText.replace("  genesis_pool: 50000000\n", ""))
@@ -360,47 +331,48 @@ suite "deployment-settings":
 
   # The first two tests fail when `!include` is not resolved.
   test "an included record gives the same schedule as the inline record":
-    let
-      folder = writeFiles([
+    withTempDir(folder, "test_deployment_include"):
+      writeFiles(folder, [
         ("main.yaml", withEraInclude("era/0.yaml")),
         ("era/0.yaml", "!V1\n" & eraBlock(configText))])
-      ds = loadDeploymentSettings(InputFile(folder / "main.yaml")).valueOr:
+      let ds = loadDeploymentSettings(InputFile(folder / "main.yaml")).valueOr:
         check false
         return
-    check ds.eras.fork_digest(0) == canonical.eras.fork_digest(0)
+      check ds.eras.fork_digest(0) == canonical.eras.fork_digest(0)
 
   # Fails when a nested path starts at the folder of the main file.
   test "a nested !include path starts at the folder of its own file":
-    let
-      folder = writeFiles([
+    withTempDir(folder, "test_deployment_include"):
+      writeFiles(folder, [
         ("era/0.yaml", "!V1\n" & eraBlock(configText).replace(
           "time:\n  slot_duration_in_seconds: 1", "time: !include time.yaml")),
         ("era/time.yaml", "slot_duration_in_seconds: 1\n")])
-      ds = parseDeploymentSettings(withEraInclude("era/0.yaml"), folder).valueOr:
+      let ds = parseDeploymentSettings(withEraInclude("era/0.yaml"), folder).valueOr:
         check false
         return
-    check ds.eras.fork_digest(0) == canonical.eras.fork_digest(0)
+      check ds.eras.fork_digest(0) == canonical.eras.fork_digest(0)
 
   # Fails when a path outside the folder of the main file is rejected.
   test "!include accepts a path outside the folder and an absolute path":
-    let folder = writeFiles([
-      ("era.yaml", "!V1\n" & eraBlock(configText)), ("sub/empty.yaml", "")])
-    check:
-      parseDeploymentSettings(
-        withEraInclude("../era.yaml"), folder / "sub").isOk
-      parseDeploymentSettings(
-        withEraInclude(folder / "era.yaml"), folder / "sub").isOk
+    withTempDir(folder, "test_deployment_include"):
+      writeFiles(folder, [
+        ("era.yaml", "!V1\n" & eraBlock(configText)), ("sub/empty.yaml", "")])
+      check:
+        parseDeploymentSettings(
+          withEraInclude("../era.yaml"), folder / "sub").isOk
+        parseDeploymentSettings(
+          withEraInclude(folder / "era.yaml"), folder / "sub").isOk
 
   test "!include rejects a missing file":
-    let r = parseDeploymentSettings(
-      withEraInclude("missing.yaml"), writeFiles([]))
-    check "cannot read missing.yaml" in r.error
+    withTempDir(folder, "test_deployment_include"):
+      let r = parseDeploymentSettings(withEraInclude("missing.yaml"), folder)
+      check "cannot read missing.yaml" in r.error
 
   # Fails when the depth is not limited: the loop then has no end.
   test "!include rejects a file that includes itself":
-    let
-      folder = writeFiles([("loop.yaml", "!include loop.yaml\n")])
-      r = parseDeploymentSettings(withEraInclude("loop.yaml"), folder)
-    check "nested deeper than 16 levels" in r.error
+    withTempDir(folder, "test_deployment_include"):
+      writeFiles(folder, [("loop.yaml", "!include loop.yaml\n")])
+      let r = parseDeploymentSettings(withEraInclude("loop.yaml"), folder)
+      check "nested deeper than 16 levels" in r.error
 
 {.pop.}

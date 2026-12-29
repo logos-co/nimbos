@@ -12,7 +12,7 @@ import
   results,
   ../core/era/schedule
 
-export results, EraSchedule, EpochSchedule, Ratio, SlotNumber, EpochNumber
+export EraSchedule, SlotNumber, EpochNumber
 
 type
   WallclockSeconds* = uint64

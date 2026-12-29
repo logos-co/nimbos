@@ -9,6 +9,7 @@
 {.used.}
 
 import
+  stint,
   ../../../logos_chain/core/era/parameters
 
 const

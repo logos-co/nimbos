@@ -94,7 +94,7 @@ func ledgerConfig*(settings: DeploymentSettings): LedgerConfig =
   LedgerConfig(
     eras: settings.eras,
     faucetPk: Opt.some(settings.genesisState.faucetZkPublicKey),
-    uncleWindowSlots: slotsForBlocks(uint64(c.uncleReferenceWindowInBlock), f),
+    uncleWindowSlots: slotsForBlocks(c.uncleReferenceWindowInBlock, f),
     pow: PowRewardConfig(
       genesisPool: settings.genesisPool,
       rateNum: c.rateNum,

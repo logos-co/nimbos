@@ -212,6 +212,9 @@ func advanceEpochs*(
     t.nonce, latestRoot, t.lastAppliedSlot, cfg.eras)
   let newEpoch = cfg.eras.epoch_of_slot(slot).valueOr:
     return err(InvalidSlot)
+  # The tracker also keeps the state of epoch `newEpoch + 1`.
+  if newEpoch == high(EpochNumber):
+    return err(InvalidSlot)
   if newEpoch > t.activeEpoch.epoch:
     next = ?next.rotate(newEpoch, latestRoot, cfg)
   doAssert next.activeEpoch.epoch == newEpoch, "rotation must land on the slot's epoch"

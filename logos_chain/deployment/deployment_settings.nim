@@ -14,7 +14,7 @@
 {.push raises: [].}
 
 import
-  std/[os, strutils],
+  std/[os, strutils, tables],
   confutils/defs,
   stew/io2,
   stint,
@@ -107,11 +107,8 @@ proc resolveIncludes(
     for child in node.elems.mitems:
       child = ? resolveIncludes(child, folder, depth)
   of yMapping:
-    var resolved: seq[(YamlNode, YamlNode)]
-    for key, value in node.pairs:
-      resolved.add((key, ? resolveIncludes(value, folder, depth)))
-    for (key, value) in resolved:
-      node[key] = value
+    for _, value in node.fields.mpairs:
+      value = ? resolveIncludes(value, folder, depth)
   ok(node)
 
 func scheduleErrorText(e: ScheduleError): string =

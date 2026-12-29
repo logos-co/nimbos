@@ -20,7 +20,7 @@ import
 
 from ../utils import Ratio
 
-export stint, primitives, Ratio
+export UInt128, primitives, Ratio
 
 type
   EpochSchedule* = object
@@ -172,10 +172,10 @@ func encode*(p: EraParameters): seq[byte] =
   o.put(p)
   o
 
-func slotsForBlocks*(blocks: uint64, f: Ratio): uint64 =
+func slotsForBlocks*(blocks: uint32, f: Ratio): uint64 =
   ## ⌊blocks/f⌋, the expected slots to produce `blocks` blocks at rate `f`.
   doAssert f.num > 0 and f.den > 0
-  blocks * f.den div f.num
+  uint64(blocks) * f.den div f.num
 
 func blocksForSlots*(slots: uint64, f: Ratio): uint64 =
   ## ⌊slots·f⌋, the expected blocks in `slots` slots at rate `f`.
@@ -189,7 +189,7 @@ func blocksForSlots*(slots: uint64, f: Ratio): uint64 =
 func epochSchedule*(c: CryptarchiaParameters): EpochSchedule =
   ## The phase lengths of an epoch of the era of `c`.
   EpochSchedule(
-    basePeriodLength: slotsForBlocks(uint64(c.securityParam), c.slotActivationCoeff),
+    basePeriodLength: slotsForBlocks(c.securityParam, c.slotActivationCoeff),
     stakeDistributionStabilization: uint64(c.epochConfig[0]),
     nonceBuffer: uint64(c.epochConfig[1]),
     nonceStabilization: uint64(c.epochConfig[2]))
