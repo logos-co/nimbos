@@ -13,6 +13,8 @@ import
   unittest2,
   ./test_helpers
 
+from ../../../logos_chain/core/utils import Ratio
+
 func mkSnapshot(
     n: int
 ): seq[tuple[providerId: ProviderId, zkId: ZkPublicKey]] =

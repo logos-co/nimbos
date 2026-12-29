@@ -13,6 +13,8 @@ import
   libp2p/crypto/ed25519/ed25519,
   ./test_helpers
 
+from ../../../logos_chain/core/utils import Ratio
+
 func mkToken(seed: byte = 1): BlendingToken =
   var
     token = BlendingToken(

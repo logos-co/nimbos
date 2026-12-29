@@ -16,6 +16,7 @@ import
   ./sdp/test_helpers,
   ../zk/snarkjs_helpers
 
+from ../../logos_chain/core/utils import Ratio
 from ../../logos_chain/zk/poq as zk_poq import nil
 
 const
