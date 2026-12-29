@@ -125,7 +125,7 @@ func init*(
   var
     eras = newSeqOfCap[Era](entries.len)
     eraDigests = newSeqOfCap[Hash32](entries.len)
-  # "Every era starts before slot 2^64", from lips PR #600 (not merged):
+  # "Every era starts before slot 2^64", from lips PR #600:
   # https://github.com/logos-co/logos-lips/pull/600
   # No spec rule bounds the start time. This release also refuses an era
   # whose start time does not fit `uint64`.
@@ -216,7 +216,7 @@ func epoch_of_slot*(s: EraSchedule, slot: SlotNumber): Opt[EpochNumber] =
 
 func first_slot_of_epoch*(s: EraSchedule, epoch: EpochNumber): Opt[SlotNumber] =
   ## None when the slot does not fit `SlotNumber`.
-  # Such an epoch does not exist, from lips PR #600 (not merged):
+  # Such an epoch does not exist, from lips PR #600:
   # https://github.com/logos-co/logos-lips/pull/600
   let n = s.era_of_epoch(epoch)
   template era: Era = s.eras[n]

@@ -151,7 +151,7 @@ proc parseDeploymentSettings*(
 
 func validateEra(eras: EraSchedule, n: int): Result[void, string] =
   ## The checks of one era that `validate` of the record does not make.
-  # lips PR #599 (not merged) makes the first three checks rules of the era
+  # lips PR #599 makes the first three checks rules of the era
   # record: https://github.com/logos-co/logos-lips/pull/599
   template c: CryptarchiaParameters = eras.parameters(n).cryptarchia
   template blend: BlendParameters = eras.parameters(n).blend
@@ -184,15 +184,14 @@ func validateEra(eras: EraSchedule, n: int): Result[void, string] =
       MaxCircuitQuota.u128,
     "the leader quota num_blend_layers * (1 + data_replication_factor) " &
       "must be below 2^20 in this release")
-  # "EPOCH_POW_DISTRIBUTION_RATE_NUM must be at most
-  # EPOCH_POW_DISTRIBUTION_RATE_DEN", from lips PR #551 (not merged). The
-  # reward is then at most the pool.
-  # https://github.com/logos-co/logos-lips/pull/551
+  # The spec has no bound on the rate. This release refuses a rate above 1,
+  # so that the reward is at most the pool. The open spec issue:
+  # https://github.com/logos-co/logos-lips/issues/617
   need(c.rateNum <= c.rateDen, "rate_num must be at most rate_den")
-  # lips PR #551 computes the reward in unsigned 128-bit integers. The three
-  # factors of the divisor are `uint64`, so their product can need 192 bits,
-  # and the spec does not say what occurs then. This release refuses the era
-  # at load.
+  # The same issue proposes unsigned 128-bit integers for the reward. The
+  # three factors of the divisor are `uint64`, so their product can need 192
+  # bits, and the spec does not say what occurs then. This release refuses
+  # the era at load.
   need(
     c.rateDen.u256 * c.targetClaimsPerBlock.u256 *
       eras.expectedBlocksPerEpoch(n).u256 <= stuint(high(UInt128), 256),

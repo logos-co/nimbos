@@ -50,7 +50,7 @@ type
     securityParam*: uint32
     slotActivationCoeff*: Ratio
     learningRate*: Ratio
-      # A ratio, not `binary64`: follows lips PR #529 (not merged),
+      # A ratio, not `binary64`: follows lips PR #529,
       # https://github.com/logos-co/logos-lips/pull/529
     uncleReferenceWindowInBlock*: uint32
     maxUncles*: uint8
@@ -230,8 +230,8 @@ func validate*(p: EraParameters): Result[void, ParameterError] =
         it.den == 0):
     return err(ParameterError.ZeroDenominator)
 
-  # "`learning_rate` is above 0 and at most 2", from lips PR #529 (not
-  # merged): https://github.com/logos-co/logos-lips/pull/529
+  # "`learning_rate` is above 0 and at most 2", from lips PR #529:
+  # https://github.com/logos-co/logos-lips/pull/529
   # `uint64`, because `2 × den` does not fit `uint32` for `den >= 2^31`.
   if c.learningRate.num == 0 or
       uint64(c.learningRate.num) > 2 * uint64(c.learningRate.den):
@@ -247,7 +247,7 @@ func validate*(p: EraParameters): Result[void, ParameterError] =
     return err(ParameterError.ZeroEpochPhase)
 
   # "the sum of the entries of `epoch_config` times ⌊k/f⌋ is below 2^64", from
-  # lips PR #529 (not merged): https://github.com/logos-co/logos-lips/pull/529
+  # lips PR #529: https://github.com/logos-co/logos-lips/pull/529
   # Without the lower bound on `f`, this product can wrap `uint64`.
   let
     s = c.epochSchedule
@@ -255,7 +255,7 @@ func validate*(p: EraParameters): Result[void, ParameterError] =
   if epochLength.hi != 0:
     return err(ParameterError.EpochLengthOverflow)
 
-  # "`slot_activation_coeff` is below 1". lips PR #529 (not merged) drops the
+  # "`slot_activation_coeff` is below 1". lips PR #529 drops the
   # lower bound 1/PRECISION: https://github.com/logos-co/logos-lips/pull/529
   if f.num >= f.den:
     return err(ParameterError.ActivationCoeffOutOfRange)
