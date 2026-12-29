@@ -21,20 +21,21 @@ import ./testutil except fail
 
 suite "fork_choice_lifecycle":
   test "restart selects startup rule from saved state, grace period, and tree LIB":
-    let
-      genesisBlk = testGenesisBlock()
-      gid = blockId(genesisBlk.header)
-      b1 = childBlock(genesisBlk.header, gid, SlotNumber(1), [])
-      id1 = blockId(b1.header)
-      b2 = childBlock(b1.header, id1, SlotNumber(2), [])
+    const
       # The lifecycle and the saved state read this one fixed time, so the
       # result does not change with the real time. Case 5 saves the time
       # `nowUnix - graceSecs - 10`, which is 2000 - 1200 - 10 = 790. The
       # value must be more than 1210, or the unsigned subtraction wraps.
       # 2000 is a round value above that minimum.
       nowUnix = 2000'u64
-      clock: WallclockFn = proc(): WallclockSeconds = nowUnix
       graceSecs = uint64(OfflineGracePeriodDuration.seconds)
+    let
+      genesisBlk = testGenesisBlock()
+      gid = blockId(genesisBlk.header)
+      b1 = childBlock(genesisBlk.header, gid, SlotNumber(1), [])
+      id1 = blockId(b1.header)
+      b2 = childBlock(b1.header, id1, SlotNumber(2), [])
+      clock: WallclockFn = proc(): WallclockSeconds = nowUnix
 
     proc makeLoadedProcessor(): BlockProcessor =
       var chain = initTestChain(

@@ -31,7 +31,7 @@ from ../zk/pol_lottery import Bn254POrder, isSupportedLotteryF
 export dom, deployment_settings_helpers, schedule
 
 type
-  ProtocolNames* = object
+  ProtocolNames = object
     ## The protocol names and topics of the network.
     kademliaProtocolName*: string
     identifyProtocolName*: string
