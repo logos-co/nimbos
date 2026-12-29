@@ -148,7 +148,7 @@ type
 
 const
   MaxBlendDamping* = 4'u64
-    ## The largest `BLEND_DAMPING_DEN`, from lips PR #599 (not merged).
+    ## The largest `BLEND_DAMPING_DEN`, from lips PR #599.
   MaxBlendBaseShift = 237'u32
     ## The largest `base_difficulty` that gives a base of at least 2^16.
 
@@ -338,7 +338,7 @@ func validate*(p: EraParameters): Result[void, ParameterError] =
       c.powShare > c.shareDen:
     return err(ParameterError.InvalidPowParameters)
 
-  # lips PR #599 (not merged) makes the five checks below rules of the era
+  # lips PR #599 makes the five checks below rules of the era
   # record: https://github.com/logos-co/logos-lips/pull/599
 
   # Proof of Work, Parameters: "F < P". The pull request states it as
