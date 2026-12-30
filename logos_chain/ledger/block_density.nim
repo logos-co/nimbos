@@ -11,6 +11,8 @@ import
   ../consensus/clock,
   ../utils/hash_trie_map
 
+from ../core/era/schedule import epochSchedule, nonceContributionPeriod
+
 export clock
 
 type BlockDensity* = object
@@ -19,11 +21,14 @@ type BlockDensity* = object
   periodEnd*: SlotNumber ## inclusive
   occupied: HashTrieMap[SlotNumber, tuple[]] ## distinct slots counted so far
 
-func init*(T: type BlockDensity, epoch: EpochNumber, s: EpochSchedule): T =
-  ## Measurement window for `epoch`: the `6⌊k/f⌋` slots ending just before
-  ## `nonceSnapshot(epoch + 1)`, i.e. the epoch's first two phases.
-  T(periodStart: epochStartSlot(epoch, s),
-    periodEnd: nonceSnapshot(epoch + 1, s) - 1)
+func init*(T: type BlockDensity, epoch: EpochNumber, eras: EraSchedule): T =
+  ## Measurement window for `epoch`: its first two phases, with the phases
+  ## of its era. The window ends just before the next nonce snapshot.
+  # No phase is zero, and the record rules make ⌊k/(4f)⌋ at least 1, so the
+  # two phases hold at least 8 slots.
+  let period = eras.epochSchedule(epoch).nonceContributionPeriod
+  T(periodStart: eras.slotInEpoch(epoch, 0),
+    periodEnd: eras.slotInEpoch(epoch, period - 1))
 
 func inWindow(bd: BlockDensity, slot: SlotNumber): bool =
   slot >= bd.periodStart and slot <= bd.periodEnd

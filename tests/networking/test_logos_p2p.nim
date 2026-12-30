@@ -167,7 +167,7 @@ suite "P2P stack — protocol negotiation and Identify":
     # selects, and not the name of the deployment settings.
     const deploymentKadName = "/logos-blockchain-test-deployment/kad/1.0.0"
     var deployment: DeploymentSettings
-    deployment.network.kademliaProtocolName = deploymentKadName
+    deployment.protocolNames.kademliaProtocolName = deploymentKadName
     let
       conf = LBNodeConf(
         cmd: BNStartUpCmd.lbNode,

@@ -23,7 +23,7 @@ const
 
 let devnetDeploymentSettings = block:
   let text = readAllChars(deploymentSettingsPath).expect("could not read deployment settings")
-  parseDeploymentSettings(text).expect("could not parse deployment settings")
+  parseDeploymentSettings(text, deploymentSettingsPath.parentDir).expect("could not parse deployment settings")
 
 suite "chain/genesis":
   test "createGenesisBlock wraps a valid genesis mantle tx":
@@ -41,7 +41,7 @@ suite "chain/genesis":
   test "createGenesisBlock builds expected header/envelope from deployment settings":
     let
       ds = devnetDeploymentSettings
-      gstate = ds.cryptarchia.genesisState
+      gstate = ds.genesisState
       genesisTx = gstate.validGenesisTx
       testChain = Chain.init(ds).valueOr:
         fail "Chain.init: " & $error
@@ -63,7 +63,7 @@ suite "chain/genesis":
 
   test "createGenesisBlock from validGenesisTx matches deployment genesisState envelope":
     let
-      gstate = devnetDeploymentSettings.cryptarchia.genesisState
+      gstate = devnetDeploymentSettings.genesisState
       validGenesisTx = gstate.validGenesisTx
       fromTx = createGenesisBlock(validGenesisTx)
       fromState = initBlock(gstate.header, gstate.blockSignature, [], [validGenesisTx.hashed])

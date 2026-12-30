@@ -92,6 +92,10 @@ func mempool*(bp: BlockProcessor): Mempool =
 proc currentWallclockSlot*(bp: BlockProcessor): SlotNumber =
   bp.chain.currentWallclockSlot()
 
+proc wallclock*(bp: BlockProcessor): WallclockSeconds =
+  ## The current time from the clock of the chain, in unix seconds.
+  bp.chain.wallclock()
+
 proc switchToOnline*(bp: BlockProcessor) =
   ## Transitions the underlying chain from Bootstrap to Online fork choice rule.
   ## Once online, LIB advancement becomes active and canonical states older than LIB are pruned.

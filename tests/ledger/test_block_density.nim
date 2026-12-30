@@ -15,14 +15,14 @@ import
 
 suite "ledger/block_density":
   test "initial density is zero and epoch-0 window starts at slot 0":
-    let bd = BlockDensity.init(0, testSchedule)
+    let bd = BlockDensity.init(0, testEras())
     check:
       bd.periodStart == 0
       bd.periodEnd == 59
       bd.density == 0
 
   test "markOccupied counts only slots inside the window":
-    var bd = BlockDensity.init(1, testSchedule)
+    var bd = BlockDensity.init(1, testEras())
     check:
       bd.periodStart == 100
       bd.periodEnd == 159
@@ -38,21 +38,32 @@ suite "ledger/block_density":
     check bd.density == 3
 
   test "each distinct uncle slot in a block counts once":
-    let bd = BlockDensity.init(1, testSchedule).markOccupied(110, [105'u64, 106, 105])
+    let bd = BlockDensity.init(1, testEras()).markOccupied(110, [105'u64, 106, 105])
     check bd.density == 3
 
   test "an uncle slot outside the window is ignored":
-    let bd = BlockDensity.init(1, testSchedule).markOccupied(110, [99'u64, 160])
+    let bd = BlockDensity.init(1, testEras()).markOccupied(110, [99'u64, 160])
     check bd.density == 1
 
   test "a block outside the window adds nothing, even with in-window uncles":
-    let bd = BlockDensity.init(1, testSchedule).markOccupied(160, [150'u64])
+    let bd = BlockDensity.init(1, testEras()).markOccupied(160, [150'u64])
     check bd.density == 0
 
   test "an uncle at the slot of an earlier chain block adds nothing":
-    let bd = BlockDensity.init(1, testSchedule)
+    let bd = BlockDensity.init(1, testEras())
       .markOccupied(110, [])
       .markOccupied(120, [110'u64])
     check bd.density == 2
+
+  # Fails when the phases do not come from the era of the epoch.
+  test "the window uses the phases of the era of the epoch":
+    let
+      inEra0 = BlockDensity.init(1, twoEras())
+      inEra1 = BlockDensity.init(2, twoEras())
+    check:
+      inEra0.periodStart == 100
+      inEra0.periodEnd == 159
+      inEra1.periodStart == 200
+      inEra1.periodEnd == 219
 
 {.pop.}

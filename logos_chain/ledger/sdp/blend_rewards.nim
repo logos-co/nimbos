@@ -11,6 +11,10 @@
 ## [Blend Protocol v1.6.0](https://github.com/logos-co/logos-lips/blob/fddc2c1911626f7b1949360b8924bb6c05252bff/docs/blockchain/raw/blend-protocol.md)
 ## §Proof of Selection, §Rewarding.
 
+# The links are to the versions that this code follows. Blend Protocol 1.9.0
+# replaces `beta_C` and `beta_D` with `beta_max`, but this code still uses
+# `beta_C`.
+
 {.push raises: [], gcsafe.}
 
 import
@@ -65,23 +69,21 @@ let KeyNullifierDomainFr*: FieldElement =
 
 # The quota circuit compares 20-bit integers. A quota at or past this
 # bound admits no proof, so it is a parameter bug, not a proof property.
-const MaxCircuitQuota = 1'u64 shl 20
+const MaxCircuitQuota* = 1'u64 shl 20
 
 func leaderQuota(params: BlendRewardsParams): uint64 =
   ## Blending operations one election win buys: `Q_L = beta * (1 + R_D)`.
   params.numBlendLayers * (1 + params.dataReplicationFactor)
 
 func validateBlendRewardsParams*(params: BlendRewardsParams) =
-  ## The token evaluation needs a positive expected message count and a
-  ## nonzero network floor (spec parameter validity, ``C * beta_C > 0``).
+  ## The token evaluation needs a positive expected message count (spec
+  ## parameter validity, ``C * beta_C > 0``).
   # A zero here reaches a zero digest width, which BLAKE2b cannot produce;
   # failing at init beats a degenerate lottery at an epoch boundary.
   doAssert params.roundsPerEpoch > 0, "rounds_per_epoch must be positive"
   doAssert params.messageFrequencyPerRound > 0.0,
     "message_frequency_per_round must be positive"
   doAssert params.numBlendLayers > 0, "num_blend_layers must be positive"
-  doAssert params.minimumNetworkSize > 0,
-    "minimum_network_size must be positive"
   doAssert float64(params.roundsPerEpoch) * params.messageFrequencyPerRound *
       float64(params.numBlendLayers) > 0.0,
     "C * beta_C must be positive"

@@ -16,6 +16,7 @@ import
   results,
   stint,
   ../core/types,
+  ../core/era/schedule,
   ../consensus/clock,
   ./pol_verifier
 
@@ -63,7 +64,7 @@ type
     DuplicatedVoucherNullifier ## leader-claim voucher nullifier already spent
     RewardsRootMismatch ## leader-claim rewards root ≠ ledger snapshot
     UnsupportedLotteryF ## no lottery constants registered for the configured `f`
-    InvalidSlot ## header slot is not strictly greater than the parent state's
+    InvalidSlot ## slot not after the parent slot, or epoch past `EpochNumber`
     TotalStakeOverflow ## genesis stake sum exceeds uint64
     # Proof of work (CLAIM_POW_REWARD), one variant for each validation step
     PowRewardUnavailable ## the reward per claim is zero or above the pool
@@ -92,11 +93,9 @@ type
     window*: uint64 ## acceptance window, in slots
 
   LedgerConfig* = object
-    ## Chain configuration. Remaining fields land with the modules that
-    ## need them (SDP).
-    epochSchedule*: EpochSchedule
-    slotActivationCoeff*: NonNegativeRatio ## f — exact, keyed into the lottery table
-    learningRateFixed*: uint64 ## fixedPoint(beta) — stake-inference input
+    ## Chain configuration. The fields after `eras` come from era 0, because
+    ## the loader accepts one era only.
+    eras*: EraSchedule
     faucetPk*: Opt[ZkPublicKey] ## excluded from the genesis total-stake sum
     uncleWindowSlots*: uint64 ## ⌊W / f⌋, the uncle reference window in slots
     pow*: PowRewardConfig

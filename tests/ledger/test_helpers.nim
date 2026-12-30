@@ -15,8 +15,10 @@ import
   stint,
   libp2p/crypto/ed25519/ed25519,
   ../../logos_chain/core/mantle/[primitives, proofs, utxo],
-  ../../logos_chain/ledger/[mantle_state, stake_inference, types],
-  ../../logos_chain/zk/poseidon2/hasher
+  ../../logos_chain/core/era/schedule,
+  ../../logos_chain/ledger/[mantle_state, types],
+  ../../logos_chain/zk/poseidon2/hasher,
+  ../core/era/era_test_records
 
 from ../../logos_chain/core/crypto/types import ZkPublicKey
 from ../../logos_chain/ledger/ledger import fromGenesis, LedgerState
@@ -25,18 +27,37 @@ from ./sdp/test_helpers import testSdpRegistry
 from ../../logos_chain/core/types import blockId, createGenesisHeader
 from ../testutil import testValidGenesisTx
 
+func testEraRecord(): EraParameters =
+  ## A valid era record with phases 3/3/4 over ⌊k/f⌋ = 10 (k = 1,
+  ## f = 1/10), so an epoch is 100 slots. The learning rate is 1.
+  var record = validRecord
+  record.cryptarchia.securityParam = 1
+  record.cryptarchia.slotActivationCoeff = Ratio(num: 1, den: 10)
+  record.cryptarchia.learningRate = Ratio(num: 1, den: 1)
+  record
+
+func testEras*(): EraSchedule =
+  ## One era of `testEraRecord`, starting at time 0.
+  EraSchedule.init(
+    [(EpochNumber(0), testEraRecord())], default(BlockId), 0).expect(
+      "valid record")
+
+func twoEras*(): EraSchedule =
+  ## Era 0 of `testEraRecord`, then from epoch 2 an era with phases 1/1/8
+  ## and a learning rate of 1/2. Epochs are 100 slots in both eras, so era 1
+  ## starts at slot 200.
+  var record = testEraRecord()
+  record.cryptarchia.epochConfig = [1'u8, 1, 8]
+  record.cryptarchia.learningRate = Ratio(num: 1, den: 2)
+  EraSchedule.init(
+    [(EpochNumber(0), testEraRecord()), (EpochNumber(2), record)],
+    default(BlockId), 0).expect("valid records")
+
 const
-  testSchedule* = EpochSchedule(
-    basePeriodLength: 10, # k = 5, f = 1/2
-    stakeDistributionStabilization: 3,
-    nonceBuffer: 3,
-    nonceStabilization: 4)
   # f = 1/10 keeps the lottery-constants lookup satisfied (standalone entry);
   # no faucet, so total stake is the plain UTXO sum.
   testLedgerConfig* = LedgerConfig(
-    epochSchedule: testSchedule,
-    slotActivationCoeff: NonNegativeRatio(num: 1, den: 10),
-    learningRateFixed: fixedPoint(NonNegativeRatio(num: 1, den: 1)),
+    eras: testEras(),
     faucetPk: Opt.none(ZkPublicKey),
     uncleWindowSlots: 20, # keeps the uncle window inside the 60-slot test phases
     # N_b = 100 * 1 div 10 = 10. The reward per claim at genesis is

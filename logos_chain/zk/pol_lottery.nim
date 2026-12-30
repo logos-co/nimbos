@@ -11,16 +11,16 @@ import
   results, stint,
   ./poseidon2/hasher
 
-from ../core/utils import NonNegativeRatio
+from ../core/utils import Ratio
 
-export results, NonNegativeRatio
+export results, Ratio
 
 const
   ## BN254 scalar field order.
   Bn254POrder* = UInt256.fromHex(
     "0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001")
 
-  # https://github.com/logos-co/logos-lips/blob/709cf7f1662affa6efa094e2fb066e9b530b5aaa/docs/blockchain/raw/cryptarchia-proof-of-leadership.md#lottery-approximation
+  # https://github.com/logos-co/logos-lips/blob/a35a3dca7bf1c7f134e3bbc8d2d057965c4bdb3d/docs/blockchain/raw/cryptarchia-proof-of-leadership.md#lottery-approximation
   ## Precomputed (t₀_constant, t₁_constant) per supported `f`, as pinned in
   ## the PoL spec appendix: t₀_constant = ⌊p·(−ln(1−f))⌋,
   ## t₁_constant = ⌊p·ln²(1−f)/2⌋, derived offline at 512-bit precision.
@@ -28,7 +28,7 @@ const
   ## `lottery_constants` rejects it.
   LotteryConstantsTable = [
     # f = 1/30 (mainnet)
-    (fNum: 1'u64, fDen: 30'u64,
+    (fNum: 1'u32, fDen: 30'u32,
      t0: UInt256.fromHex(
        "0x1a3fb997fd5838f2a1585ee090a95c88129ab25cc4d2e2d28f1a95f81d85465"),
      t1: UInt256.fromHex(
@@ -36,13 +36,13 @@ const
     # f = 1/20 (devnet) — derived with the spec-appendix formulas at 250
     # decimal digits (> 512-bit); the same derivation reproduces the pinned
     # 1/30 and 1/10 constants bit-for-bit.
-    (fNum: 1'u64, fDen: 20'u64,
+    (fNum: 1'u32, fDen: 20'u32,
      t0: UInt256.fromHex(
        "0x27b6fe27507c9b4c92e52e804ac89cdfa0b6c31ea2ff88ed3cd63792906e352"),
      t1: UInt256.fromHex(
        "0x104bfd09ebdd01fb0bbbf222248a8a067df6f05cf20eb1b17ec2a9284e6a0f")),
     # f = 1/10 (standalone / e2e)
-    (fNum: 1'u64, fDen: 10'u64,
+    (fNum: 1'u32, fDen: 10'u32,
      t0: UInt256.fromHex(
        "0x5193d04d01fb16d1b9c55677fc83950d1cf88207f4a5756431fde6db9ab1768"),
      t1: UInt256.fromHex(
@@ -55,7 +55,7 @@ func toFieldElement(v: UInt256): FieldElement =
   frFromBytesLE(v.toBytesLE).expect("value below BN254 order")
 
 func lottery_constants*(
-    f: NonNegativeRatio, totalStake: uint64,
+    f: Ratio, totalStake: uint64,
 ): Result[tuple[t0, t1: FieldElement], cstring] =
   ## Lottery threshold coefficients for the epoch:
   ##   t₀ = ⌊t₀_constant / totalStake⌋
@@ -73,7 +73,7 @@ func lottery_constants*(
       return ok((t0: t0.toFieldElement, t1: t1.toFieldElement))
   err(cstring"unsupported slot activation coefficient f")
 
-func isSupportedLotteryF*(f: NonNegativeRatio): bool =
+func isSupportedLotteryF*(f: Ratio): bool =
   ## True when the table pins derived lottery constants for `f`.
   lottery_constants(f, 1).isOk
 

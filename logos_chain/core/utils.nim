@@ -13,10 +13,9 @@
 template lenu64*(x: untyped): untyped =
   uint64(len(x))
 
-type NonNegativeRatio* = object
-  ## Exact rational for consensus parameters (`f`, `beta`). Derived integers
-  ## use `num`/`den` arithmetic directly — no float ever materialises.
-  num*, den*: uint64
+type Ratio* = object
+  ## A fraction `num / den` of two `uint32`, not reduced.
+  num*, den*: uint32
 
 # `std/unicode.validateUtf8` accepts overlong 3- and 4-byte forms, UTF-16
 # surrogates and code points above U+10FFFF, so it cannot gate wire data.
