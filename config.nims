@@ -70,8 +70,7 @@ if defined(cwarnings):
     put("gcc.options.always", common_gcc_options)
     put("clang.options.always", common_gcc_options)
 
-# TODO enable when switching to Nim 2.4.4
-#--reportLargeStackObjects:131072
+--reportLargeStackObjects:131072
 
 if defined(limitStackUsage):
   # This limits stack usage of each individual function to 1MB - the option is

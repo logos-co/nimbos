@@ -63,7 +63,7 @@ func makeLeaderState(
   var s = LeaderState.init()
   for i in 0 ..< claimableCount:
     s = s.recordBlockLeader(voucherBytes(byte(i + 1)))
-  s.addPendingRewards(leadersRewards).addEpochVouchers().get
+  s.addPendingRewards(leadersRewards).get.addEpochVouchers().get
 
 func mkFixtureLeaderState(): LeaderState =
   makeLeaderState(1'u64, 100'u64)
@@ -157,16 +157,16 @@ suite "ledger/leader_state":
     let
       cm = voucherBytes(3'u8)
       s = LeaderState.init().recordBlockLeader(cm)
-      .addPendingRewards(40).addEpochVouchers().get
+      .addPendingRewards(40).get.addEpochVouchers().get
     check:
       s.leadersRewards == 40
       s.voucherTree.len() == 1
 
   test "addEpochVouchers accumulates across epoch boundaries":
     var s = LeaderState.init().recordBlockLeader(voucherBytes(1))
-      .addPendingRewards(40)
+      .addPendingRewards(40).get
     s = s.recordBlockLeader(voucherBytes(2)).recordBlockLeader(voucherBytes(3))
-      .addPendingRewards(10).addEpochVouchers().get
+      .addPendingRewards(10).get.addEpochVouchers().get
     check:
       s.leadersRewards == 50
       s.voucherTree.len() == 3
@@ -265,7 +265,7 @@ suite "ledger/leader_claim — tryApplyHeader epoch hooks":
         slot = 1'u64, proof = mkProof(), uncleSlots = [], cfg = testLedgerConfig).get
     var st = s1
     st.cryptarchiaLedger.leader = st.cryptarchiaLedger.leader
-      .recordBlockLeader(voucherBytes(2'u8)).addPendingRewards(50'u64)
+      .recordBlockLeader(voucherBytes(2'u8)).addPendingRewards(50'u64).get
     let
       s2 = st.tryApplyHeader(
         slot = 100'u64, proof = mkProof(), uncleSlots = [], cfg = testLedgerConfig).get

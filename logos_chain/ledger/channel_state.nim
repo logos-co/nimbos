@@ -222,6 +222,7 @@ proc validateChannelDeposit*(
     op: ChannelDepositPayload,
     sig: ZkSigProof,
     txHash: Hash32,
+    verifyZk: ZkSigVerifier,
 ): Result[void, LedgerError] =
   ## Read-only checks for ChannelDeposit.
   if op.channel notin channels:
@@ -235,7 +236,7 @@ proc validateChannelDeposit*(
       return err(InvalidNote) # unreachable: assert_spendable checked presence
     pks.add(utxo.note.zkPublicKey)
 
-  ?verifyZkSig(sig, txHash, pks)
+  ?verifyZk(sig, txHash, pks)
   ok()
 
 func applyChannelDeposit*(

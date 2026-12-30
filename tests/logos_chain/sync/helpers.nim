@@ -32,6 +32,7 @@ proc initTestChain*(
       testLedgerConfig.eras.epochSchedule(0).basePeriodLength div 4,
     verifier: LeaderProofVerifier = mockVerifyLeaderProof,
     uncleWindowSlots: uint64 = testLedgerConfig.uncleWindowSlots,
+    zkSigVerifier: ZkSigVerifier = verifyZkSig,
     wallclock: WallclockFn = proc(): WallclockSeconds = 500,
 ): Chain =
   ## Chain over the genesis block's ledger state (epochs seeded under
@@ -54,7 +55,8 @@ proc initTestChain*(
           raiseAssert "initTestChain: genesis state: " & $error
   Chain.init(
     genesis,
-    Ledger[BlockId].init(gid, state, config, verifier),
+    Ledger[BlockId].init(
+      gid, state, config, verifier, zkSigVerifier = zkSigVerifier),
     densitySlotWindow = densitySlotWindow,
     securityParam = securityParam,
     wallclock = wallclock)
@@ -65,11 +67,12 @@ proc startTestProcessor(chain: Chain): BlockProcessor =
   bp
 
 proc mountTestServer*(
-    sw: Switch, chain: Chain, protocol = testChainSyncProtocol
+    sw: Switch, chain: Chain, protocol = testChainSyncProtocol,
+    requestReadTimeout = RequestReadTimeout,
 ) {.raises: [LPError].} =
   ## Syncer that only serves. Its processor loop does not run.
   let syncer = Syncer.init(sw, BlockProcessor.new(chain), protocol, nil)
-  mountCryptarchiaSyncHandler(syncer)
+  mountCryptarchiaSyncHandler(syncer, requestReadTimeout)
 
 template withProcessor*(chain: Chain, body: untyped) =
   ## Running processor over `chain`, stopped after `body`.

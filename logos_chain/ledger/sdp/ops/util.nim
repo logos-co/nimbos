@@ -14,7 +14,7 @@ import
   ../../../core/crypto/types,
   ../../[types, zksig_verify]
 
-export types, zksig_verify.verifyZkSig
+export types, zksig_verify.ZkSigVerifier
 
 func loadDeclaration*(
     state: SdpState, declarationId: DeclarationId,

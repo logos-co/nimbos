@@ -89,10 +89,11 @@ proc tryApplySdpDeclare*(
     utxos: UtxoStore,
     channelNotes: ChannelNotes,
     epoch: EpochNumber,
+    verifyZk: ZkSigVerifier,
 ): Result[SdpRegistry, LedgerError] =
   let notePk = ?validateSdpDeclareState(
     declaration, registry.params.minStake, utxos, channelNotes, registry.state)
-  ?verifyZkSig(proof.zkSig, txHash, [notePk, declaration.zkId])
+  ?verifyZk(proof.zkSig, txHash, [notePk, declaration.zkId])
   applySdpDeclare(registry, declaration, epoch)
 
 {.pop.}
