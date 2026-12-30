@@ -123,10 +123,9 @@ suite "sync/orphan_sync (end-to-end orphan resolution via DBR)":
       let
         p2 = Proposal(header: b2.header, references: default(References), signature: b2.signature)
         admittedBlk = admitProposal(p2, clientSyncer.processor.mempool).expect("proposal admits")
-        res = await clientSyncer.processor.addProposalBlock(
-          admittedBlk, b2id, Opt.none(LedgerState))
+      clientSyncer.processor.bufferOrphanProposal(admittedBlk)
       check:
-        res.error.kind == BlockApplyErrorKind.OrphanBuffered
+        clientSyncer.orphanPool.hasOrphan(b2id)
         # Client orphanSync automatically sends DBR for B1, applies B1, and promotes B2
         waitUntil(clientChain.consensus.hasBlock(b2id), 5.seconds)
         clientChain.consensus.canonicalTip.id == b2id

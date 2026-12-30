@@ -93,32 +93,31 @@ proc processProposal*(
         blockId = idHex, error = $error, src
       return ValidationResult.Reject
 
+  if topologyStatus == TopologyStatus.Orphan:
+    bp.bufferOrphanProposal(admittedBlk)
+    debug "GossipSub buffered orphan proposal locally without relay",
+      blockId = idHex, slot = proposal.header.slot, src
+    return ValidationResult.Ignore
+
   if bp.isQueueFull:
     debug "GossipSub ignored proposal: block processor queue full",
       blockId = idHex, queueLen = bp.queueLen, src
     return ValidationResult.Ignore
 
-  # Verify PoL before returning `Accept` whenever the parent state is present,
-  # so zero-stake junk proposals are rejected and not relayed or queued.
-  var preValidatedHeaderState = Opt.none(LedgerState)
-  if topologyStatus == TopologyStatus.ParentPresent:
-    let hs = validatePol(admittedBlk, bp.ledger).valueOr:
-      if shouldRemember(error.ledgerError):
-        bp.orphanPool.reject(id)
-        debug "GossipSub rejected proposal: invalid proof of leadership",
-          blockId = idHex, err = $error.ledgerError, src
-        return ValidationResult.Reject
-      debug "GossipSub ignored proposal: PoL check failed",
+  # Verify PoL before returning `Accept`, so zero-stake junk proposals are
+  # rejected and not relayed or queued.
+  preValidatePol(admittedBlk, bp.ledger).isOkOr:
+    let remember = shouldRemember(error.ledgerError)
+    bp.orphanPool.rejectOrPrune(id, remember)
+    if remember:
+      debug "GossipSub rejected proposal: invalid proof of leadership",
         blockId = idHex, err = $error.ledgerError, src
-      return ValidationResult.Ignore
-    preValidatedHeaderState = Opt.some(hs)
-
-  discard bp.addProposalBlock(admittedBlk, id, preValidatedHeaderState)
-
-  if topologyStatus == TopologyStatus.Orphan:
-    debug "GossipSub buffered orphan proposal locally without relay",
-      blockId = idHex, slot = proposal.header.slot, src
+      return ValidationResult.Reject
+    debug "GossipSub ignored proposal: PoL check failed",
+      blockId = idHex, err = $error.ledgerError, src
     return ValidationResult.Ignore
+
+  discard bp.addProposalBlock(admittedBlk, id)
 
   debug "GossipSub accepted proposal into block queue",
     blockId = idHex, slot = proposal.header.slot, src

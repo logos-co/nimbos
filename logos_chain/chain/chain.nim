@@ -377,7 +377,7 @@ func shouldRemember(err: StatelessLedgerError): bool =
       StatelessLedgerError.OperationDataExceeded:
     true
 
-proc rejectOrPrune(pool: OrphanPool, id: BlockId, remember: bool) =
+proc rejectOrPrune*(pool: OrphanPool, id: BlockId, remember: bool) =
   if remember:
     pool.reject(id)
   else:
@@ -386,7 +386,7 @@ proc rejectOrPrune(pool: OrphanPool, id: BlockId, remember: bool) =
 proc applyValidBlock(
     chain: var Chain,
     validBlk: ValidBlock,
-    headerState: LedgerState,
+    headerState: sink LedgerState,
     id: BlockId,
     curSlot: SlotNumber,
 ): Result[void, BlockApplyError] =
@@ -411,7 +411,6 @@ proc applyAdmittedBlock(
     admittedBlk: AdmittedBlock,
     id: BlockId,
     curSlot: SlotNumber,
-    preValidatedHeaderState: Opt[LedgerState],
 ): Result[void, BlockApplyError] =
   # PoL, then uncles, then transactions, as in steps 2, 3 and 6 of Block
   # Proposal Validation. A synced block has no order rule, so it uses the same
@@ -419,10 +418,9 @@ proc applyAdmittedBlock(
   # without stake fails at one proof check, before the up to `MaxUncles` uncle
   # signature and proof checks. A bad uncle fails before the transaction
   # checks, whose cost grows with the block.
-  let headerState = preValidatedHeaderState.valueOr:
-    validatePol(admittedBlk, chain.ledger).valueOr:
-      chain.orphanPool.rejectOrPrune(id, shouldRemember(error.ledgerError))
-      return err(toBlockApplyError(error))
+  let headerState = validatePol(admittedBlk, chain.ledger).valueOr:
+    chain.orphanPool.rejectOrPrune(id, shouldRemember(error.ledgerError))
+    return err(toBlockApplyError(error))
   validateUncles(admittedBlk, chain.consensus, chain.ledger).isOkOr:
     chain.orphanPool.reject(id)
     return err(BlockApplyError(kind: UncleRejected, uncleError: error))
@@ -435,22 +433,6 @@ type
   TopologyStatus* {.pure.} = enum
     ParentPresent
     Orphan
-
-proc admitOrBuffer(
-    chain: var Chain,
-    status: TopologyStatus,
-    admittedBlk: AdmittedBlock,
-    id: BlockId,
-    curSlot: SlotNumber,
-    preValidatedHeaderState: Opt[LedgerState],
-): Result[void, BlockApplyError] =
-  case status
-  of TopologyStatus.Orphan:
-    if not chain.orphanPool.addOrphan(admittedBlk):
-      return err(BlockApplyError(kind: OrphanAlreadyBuffered))
-    err(BlockApplyError(kind: OrphanBuffered))
-  of TopologyStatus.ParentPresent:
-    chain.applyAdmittedBlock(admittedBlk, id, curSlot, preValidatedHeaderState)
 
 func checkTopology*(
     header: Header,
@@ -469,11 +451,10 @@ func checkTopology*(
 
   ok(if missing: TopologyStatus.Orphan else: TopologyStatus.ParentPresent)
 
-proc tryApplyPromotedOrphan*(
+proc tryApplyAdmitted(
     chain: var Chain,
     admittedBlk: AdmittedBlock,
 ): Result[void, BlockApplyError] =
-  ## Directly applies an admitted block promoted from the orphan pool.
   let
     curSlot = chain.currentWallclockSlot()
     hdr = header(admittedBlk)
@@ -485,7 +466,14 @@ proc tryApplyPromotedOrphan*(
     chain.orphanPool.reject(id)
     return err(BlockApplyError(kind: UnviableFork))
 
-  chain.applyAdmittedBlock(admittedBlk, id, curSlot, Opt.none(LedgerState))
+  chain.applyAdmittedBlock(admittedBlk, id, curSlot)
+
+proc tryApplyPromotedOrphan*(
+    chain: var Chain,
+    admittedBlk: AdmittedBlock,
+): Result[void, BlockApplyError] =
+  ## Directly applies an admitted block promoted from the orphan pool.
+  chain.tryApplyAdmitted(admittedBlk)
 
 proc tryApplyBlock*(
     chain: var Chain,
@@ -501,25 +489,23 @@ proc tryApplyBlock*(
     admittedBlk = admitBlock(blk).valueOr:
       return err(toBlockApplyError(error))
 
-  chain.admitOrBuffer(status, admittedBlk, id, curSlot, Opt.none(LedgerState))
+  case status
+  of TopologyStatus.Orphan:
+    if not chain.orphanPool.addOrphan(admittedBlk):
+      return err(BlockApplyError(kind: OrphanAlreadyBuffered))
+    err(BlockApplyError(kind: OrphanBuffered))
+  of TopologyStatus.ParentPresent:
+    chain.applyAdmittedBlock(admittedBlk, id, curSlot)
 
 proc tryApplyProposalBlock*(
     chain: var Chain,
     admittedBlk: AdmittedBlock,
-    preValidatedHeaderState: Opt[LedgerState],
 ): Result[void, BlockApplyError] =
-  ## Applies a proposal that the gossip gate admitted, or buffers it as an
-  ## orphan. Only the rules that need chain state run here.
+  ## Applies a `ParentPresent` proposal that the gossip gate admitted.
+  ## Only the rules that need chain state run here.
   # The gate resolved the references, so the mempool is not read again. A
   # second read could miss a transaction that the mempool evicted after the
   # gate accepted, and drop a proposal that was already forwarded.
-  let
-    curSlot = chain.currentWallclockSlot()
-    id = ?chain.checkViability(admittedBlk.header, curSlot)
-    status = checkTopology(admittedBlk.header, chain.consensus, chain.ledger).valueOr:
-      chain.orphanPool.reject(id)
-      return err(error)
-
-  chain.admitOrBuffer(status, admittedBlk, id, curSlot, preValidatedHeaderState)
+  chain.tryApplyAdmitted(admittedBlk)
 
 {.pop.}

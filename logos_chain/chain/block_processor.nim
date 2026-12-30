@@ -44,11 +44,8 @@ type
     case kind: BlockEntryKind
     of BlockEntryKind.SyncIncoming:
       blk: Block
-    of BlockEntryKind.GossipIncoming:
+    of BlockEntryKind.GossipIncoming, BlockEntryKind.PromotedOrphan:
       admittedBlk: AdmittedBlock
-      headerState: Opt[LedgerState]
-    of BlockEntryKind.PromotedOrphan:
-      promotedBlk: AdmittedBlock
 
   BlockProcessor* = ref object
     chain: Chain
@@ -142,12 +139,12 @@ proc enqueueIncoming(
     resfut.cancelSoon()
     return resfut
 
-  if bp.isQueueFull:
-    resfut.complete(BlockApplyResult.err(BlockApplyError(kind: BlockApplyErrorKind.QueueFull)))
-    return resfut
-
   bp.checkDeduplication(id, sig).isOkOr:
     resfut.complete(BlockApplyResult.err(BlockApplyError(kind: error)))
+    return resfut
+
+  if bp.isQueueFull:
+    resfut.complete(BlockApplyResult.err(BlockApplyError(kind: BlockApplyErrorKind.QueueFull)))
     return resfut
 
   let key = inFlightKey(id, sig)
@@ -182,20 +179,25 @@ proc addProposalBlock*(
     bp: BlockProcessor,
     admittedBlk: AdmittedBlock,
     id: BlockId,
-    headerState: Opt[LedgerState],
 ): BlockApplyFuture =
   ## Queue a proposal from gossip that `admitProposal` admitted. The future completes with the
   ## apply result, or is cancelled when the loop is not running. Cancelling it does not dequeue
   ## the proposal.
   let sig = admittedBlk.signature
   bp.enqueueIncoming(
-    BlockEntry(
-      kind: BlockEntryKind.GossipIncoming,
-      admittedBlk: admittedBlk,
-      headerState: headerState,
-    ),
+    BlockEntry(kind: BlockEntryKind.GossipIncoming, admittedBlk: admittedBlk),
     id, sig,
   )
+
+proc bufferOrphanProposal*(bp: BlockProcessor, admittedBlk: sink AdmittedBlock) =
+  ## Buffer an admitted gossip orphan directly in `orphanPool` and wake orphan sync.
+  # Spec: [Cryptarchia Bootstrapping & Synchronization v1.0.2]
+  # https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/cryptarchia-v1-bootstr-sync.md#listening-for-new-blocks
+  # Only blocks received while listening for new blocks (gossip) trigger orphan sync.
+  if not bp.running:
+    return
+  if bp.chain.orphanPool.addOrphan(admittedBlk):
+    bp.orphanEvent.fire()
 
 proc enqueueOrphanBlock(bp: BlockProcessor, child: AdmittedBlock) =
   let
@@ -212,7 +214,7 @@ proc enqueueOrphanBlock(bp: BlockProcessor, child: AdmittedBlock) =
   let entry = BlockEntry(
     kind: BlockEntryKind.PromotedOrphan,
     queueTick: Moment.now(),
-    promotedBlk: child,
+    admittedBlk: child,
     resfut: stolenResfut,
   )
   bp.inFlight[key] = entry
@@ -230,12 +232,9 @@ proc processBlock(bp: BlockProcessor, entry: BlockEntry) =
     of BlockEntryKind.SyncIncoming:
       let i = blockId(header(entry.blk))
       (i, inFlightKey(i, entry.blk.signature))
-    of BlockEntryKind.GossipIncoming:
+    of BlockEntryKind.GossipIncoming, BlockEntryKind.PromotedOrphan:
       let i = blockId(header(entry.admittedBlk))
       (i, inFlightKey(i, entry.admittedBlk.signature))
-    of BlockEntryKind.PromotedOrphan:
-      let i = blockId(header(entry.promotedBlk))
-      (i, inFlightKey(i, entry.promotedBlk.signature))
   defer:
     bp.inFlight.del(key)
 
@@ -243,9 +242,8 @@ proc processBlock(bp: BlockProcessor, entry: BlockEntry) =
     startTick = Moment.now()
     res = case entry.kind
       of BlockEntryKind.SyncIncoming: bp.chain.tryApplyBlock(entry.blk)
-      of BlockEntryKind.GossipIncoming:
-        bp.chain.tryApplyProposalBlock(entry.admittedBlk, entry.headerState)
-      of BlockEntryKind.PromotedOrphan: bp.chain.tryApplyPromotedOrphan(entry.promotedBlk)
+      of BlockEntryKind.GossipIncoming: bp.chain.tryApplyProposalBlock(entry.admittedBlk)
+      of BlockEntryKind.PromotedOrphan: bp.chain.tryApplyPromotedOrphan(entry.admittedBlk)
     applyDur = Moment.now() - startTick
     queueDur = startTick - entry.queueTick
 
@@ -261,14 +259,8 @@ proc processBlock(bp: BlockProcessor, entry: BlockEntry) =
         src = "Gossip", queueDur, applyDur, err = error.kind
     of BlockEntryKind.PromotedOrphan:
       debug "Promoted orphan rejected",
-        id = toHex(id), slot = header(entry.promotedBlk).slot,
+        id = toHex(id), slot = header(entry.admittedBlk).slot,
         queueDur, applyDur, err = error.kind
-    # Spec: [Cryptarchia Bootstrapping & Synchronization § Listening for New Blocks]
-    # https://github.com/logos-co/logos-lips/blob/435a6f183a92b871473d80a720b427f70cbf1b68/docs/blockchain/raw/cryptarchia-v1-bootstr-sync.md#L173-L201
-    # Only blocks received while listening for new blocks (gossip) trigger orphan sync.
-    if error.kind == BlockApplyErrorKind.OrphanBuffered and
-        entry.kind == BlockEntryKind.GossipIncoming:
-      bp.orphanEvent.fire()
     let fut = entry.resfut.valueOr:
       return
     fut.complete(BlockApplyResult.err(error))
@@ -288,7 +280,7 @@ proc processBlock(bp: BlockProcessor, entry: BlockEntry) =
       src = "Gossip", queueDur, applyDur
   of BlockEntryKind.PromotedOrphan:
     debug "Promoted orphan applied",
-      id = toHex(id), slot = header(entry.promotedBlk).slot,
+      id = toHex(id), slot = header(entry.admittedBlk).slot,
       queueDur, applyDur
   let fut = entry.resfut.valueOr:
     return
