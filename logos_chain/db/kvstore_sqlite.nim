@@ -104,7 +104,7 @@ proc setup(db: SqliteKvStore): KvResult[void] =
 proc bindBlob(stmt: ptr sqlite3_stmt, index: cint, data: openArray[byte]): cint =
   # `SQLITE_STATIC`: SQLite makes no copy. The caller resets the statement
   # before `data` goes out of scope.
-  sqlite3_bind_blob(stmt, index, unsafeAddr data[0], cint(data.len), SQLITE_STATIC)
+  sqlite3_bind_blob(stmt, index, addr data[0], cint(data.len), SQLITE_STATIC)
 
 proc resetStmt(stmt: ptr sqlite3_stmt) =
   # Without the clear, the statement keeps a pointer to memory that the
