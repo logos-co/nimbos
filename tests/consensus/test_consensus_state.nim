@@ -90,10 +90,10 @@ suite "consensus/fork_choice (via Chain.tryApplyBlock)":
       chain.tryApplyBlock(f3).isOk
       chain.consensus.canonicalTip.id == idF3
       chain.consensus.latestImmutable.id == idF1
-      # Abandoned fork (b1, b2) is pruned from consensus, BlockStore, and ledger
+      # Abandoned fork (b1, b2) is pruned from consensus, the block store, and ledger
       not chain.consensus.hasBlock(idB1)
       not chain.consensus.hasBlock(idB2)
-      chain.blockStore.getBlock(idB1).isNone
+      chain.db.getBlock(idB1).isNone
       not chain.ledger.hasState(idB1)
       # Blocks branching below LIB or at <= LIB.slot are rejected as UnviableFork
       chain.tryApplyBlock(belowLibParent).error.kind == BlockApplyErrorKind.UnviableFork
@@ -167,7 +167,7 @@ suite "consensus/fork_choice (via Chain.tryApplyBlock)":
       chain.consensus.canonicalTip.id == idC4
       chain.consensus.latestImmutable.id == gid
       chain.consensus.hasBlock(idS5)
-      chain.blockStore.getBlock(idS5).isSome
+      chain.db.getBlock(idS5).isSome
 
     chain.switchToOnline()
     check:
@@ -175,15 +175,14 @@ suite "consensus/fork_choice (via Chain.tryApplyBlock)":
       chain.consensus.latestImmutable.id == idC2
       not chain.consensus.hasBlock(idS1)
       not chain.consensus.hasBlock(idS5)
-      chain.blockStore.getBlock(idS1).isNone
-      chain.blockStore.getBlock(idS5).isNone
+      chain.db.getBlock(idS1).isNone
+      chain.db.getBlock(idS5).isNone
       not chain.ledger.hasState(idS5)
-      # Canonical pre-LIB ledger states pruned, canonical BlockStore bodies retained for IBD
+      # Canonical pre-LIB ledger states pruned, canonical block store bodies retained for IBD
       not chain.ledger.hasState(gid)
       not chain.ledger.hasState(idC1)
       chain.ledger.hasState(idC2)
-      chain.blockStore.getBlock(gid).isSome
-      chain.blockStore.getBlock(idC1).isSome
+      chain.db.getBlock(idC1).isSome
 
     # Calling switchToOnline again is a no-op
     chain.switchToOnline()

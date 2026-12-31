@@ -212,6 +212,9 @@ put("aesctr_drbg.always", "-fno-lto")
 put("hmac_drbg.always", "-fno-lto")
 put("sysrng.always", "-fno-lto")
 
+# SQLite amalgamation: one large C file. LTO gives spurious warnings on it.
+put("sqlite3.always", "-fno-lto")
+
 # ############################################################
 #
 #                    Variable stack usage

@@ -167,6 +167,11 @@ proc validateMantleTxStateless*(
 
   ok(ValidSignedMantleTx(htx: htx))
 
+func validTxFromStore*(htx: HashedSignedMantleTx): ValidSignedMantleTx =
+  ## Wraps a transaction that this node validated before it stored it.
+  # Bytes from the network must go through `validateMantleTxStateless`.
+  ValidSignedMantleTx(htx: htx)
+
 func validateGenesisTxStateless*(
     tx: SignedMantleTx
 ): Result[ValidGenesisMantleTx, StatelessLedgerError] =

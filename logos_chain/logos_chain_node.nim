@@ -64,6 +64,10 @@ proc doRunLBNode(
     node.run(nil)
   finally:
     waitFor restServer.stop()
+    # The network stop waits for the switch for 5 seconds only. Thus an inbound
+    # sync handler can read a block in each later turn of the event loop. After
+    # the stop of the REST server the event loop does not run again.
+    node.closeStore()
 
 proc handleStartUpCmd(config: var LBNodeConf) {.raises: [CatchableError].} =
   let rng = HmacDrbgContext.new()

@@ -18,7 +18,7 @@ import
   ../core/types,
   ../ledger/[block_builder, ledger],
   ../mempool,
-  ./block_store,
+  ./chain_db,
   ./uncle_selection
 
 const
@@ -181,7 +181,7 @@ proc selectProposalReferences*(
 proc constructProposal*(
     m: Mempool,
     consensus: ConsensusState,
-    blockStore: BlockStore,
+    db: ChainDb,
     ledger: Ledger[BlockId],
     currentSlot: SlotNumber,
     parentBlock: BlockId,
@@ -201,7 +201,7 @@ proc constructProposal*(
     hashes = ?m.selectProposalReferences(
       tipLedgerState, ledger.config, currentSlot, ledger.poqVerifier,
       ledger.zkSigVerifier)
-    uncles = selectUncles(consensus, blockStore, ledger, parentBlock, currentSlot)
+    uncles = selectUncles(consensus, db, ledger, parentBlock, currentSlot)
     h = initHeader(
       bedrockVersion = ExpectedBedrockVersion,
       parentBlock = parentBlock,

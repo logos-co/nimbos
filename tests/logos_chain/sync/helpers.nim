@@ -13,9 +13,11 @@ import
   libp2p/switch,
   stew/byteutils as byteutils,
   ../../testutil,
+  ../../db/mem_kvstore,
   ../../ledger/sdp/test_helpers,
-  ../../../logos_chain/chain/[chain, block_processor],
+  ../../../logos_chain/chain/[chain, block_processor, recovery],
   ../../../logos_chain/core/types,
+  ../../../logos_chain/db/kvstore,
   ../../../logos_chain/ledger/ledger,
   ../../../logos_chain/sync/[framing, types, sync_server, syncer]
 from ../../../logos_chain/core/mantle/primitives import SlotNumber
@@ -25,6 +27,8 @@ from ../../ledger/test_helpers import testLedgerConfig, testGenesisLedgerState
 
 const testChainSyncProtocol* = "/logos-blockchain-testnet-v0.1.2/chainsync/1.0.0"
 
+proc testWallclock(): WallclockSeconds = 500
+
 proc initTestChain*(
     genesis: ValidBlock,
     securityParam: uint64 = DefaultSecurityParam,
@@ -32,8 +36,9 @@ proc initTestChain*(
       testLedgerConfig.eras.epochSchedule(0).basePeriodLength div 4,
     verifier: LeaderProofVerifier = mockVerifyLeaderProof,
     uncleWindowSlots: uint64 = testLedgerConfig.uncleWindowSlots,
+    kv: KvStore = memKvStore(),
     zkSigVerifier: ZkSigVerifier = verifyZkSig,
-    wallclock: WallclockFn = proc(): WallclockSeconds = 500,
+    wallclock: WallclockFn = testWallclock,
 ): Chain =
   ## Chain over the genesis block's ledger state (epochs seeded under
   ## `testLedgerConfig`). The test schedule starts at time 0, and a slot is 1
@@ -54,12 +59,35 @@ proc initTestChain*(
             config).valueOr:
           raiseAssert "initTestChain: genesis state: " & $error
   Chain.init(
+    ChainDb.open(kv, gid).expect("initTestChain: the store opens"),
     genesis,
     Ledger[BlockId].init(
       gid, state, config, verifier, zkSigVerifier = zkSigVerifier),
     densitySlotWindow = densitySlotWindow,
     securityParam = securityParam,
     wallclock = wallclock)
+
+func neverStop*(): bool = false
+
+proc restoredChain*(
+    genesis: ValidBlock, kv: KvStore,
+    securityParam: uint64 = DefaultSecurityParam,
+    wallclock: WallclockFn = testWallclock,
+): Chain =
+  ## A chain that did the start-up replay on `kv`.
+  var chain = initTestChain(
+    genesis, securityParam = securityParam, kv = kv, wallclock = wallclock)
+  doAssert chain.restore(neverStop).isOk
+  chain
+
+proc chargeNoFees*(chain: var Chain) =
+  # A test transaction has no inputs, so it can pay no fee. The genesis state
+  # is not in the store. Thus each chain over the store gets the same change.
+  let gid = blockId(chain.genesisBlock.header)
+  var state = chain.ledger.state(gid).expect("genesis state")
+  state.feeMarket.executionBaseFee = 0
+  state.feeMarket.storageGasPrice = 0
+  chain.ledger.commitUpdate(gid, state)
 
 proc startTestProcessor(chain: Chain): BlockProcessor =
   let bp = BlockProcessor.new(chain)
@@ -129,7 +157,9 @@ proc seedValidBlock*(chain: Chain, blk: ValidBlock): bool =
   let id = blockId(blk.header)
   if not chain.consensus.addHeaderAndTryUpdateTip(blk.header, id):
     return false
-  chain.blockStore.put(id, blk)
+  var w: ChainWrite
+  w.putBlock(id, blk, chain.consensus.blockHeight(id).expect("height of an added block"))
+  chain.db.commit(w, chain.consensus.canonicalTip.id, chain.consensus.latestImmutable.id)
   true
 
 proc extendChainAfterGenesis*(

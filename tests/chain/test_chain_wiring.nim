@@ -21,6 +21,7 @@ import
   stew/[byteutils, io2],
   stint,
   ../testutil,
+  ../db/mem_kvstore,
   ../../logos_chain/chain/chain,
   ../../logos_chain/deployment/deployment_settings,
   ../../logos_chain/ledger/poq_verifier,
@@ -43,7 +44,7 @@ func parseGenesis(ds: DeploymentSettings):
   (validTx, param)
 
 proc initZeroFeeChain(ds: DeploymentSettings): Chain =
-  var chain = Chain.init(ds, mockVerifyLeaderProof).expect("chain init")
+  var chain = Chain.init(memKvStore(), ds, mockVerifyLeaderProof).expect("chain init")
   chain.switchToOnline()
   let genesis = ds.eras.start_time_of_era(0)
   chain.wallclock = proc(): WallclockSeconds = genesis + 100
@@ -131,7 +132,7 @@ suite "chain/epoch wiring (devnet deployment settings)":
 
   test "Chain.init wires ledger, epoch state and clock from settings":
     let
-      chain = Chain.init(ds, mockVerifyLeaderProof).valueOr:
+      chain = Chain.init(memKvStore(), ds, mockVerifyLeaderProof).valueOr:
         check false
         return
       genesisState = chain.ledger.state(
@@ -146,7 +147,7 @@ suite "chain/epoch wiring (devnet deployment settings)":
 
   # Fails when the slot before genesis wraps to a large slot.
   test "the wallclock slot counts from genesis, and is 0 before genesis":
-    var chain = Chain.init(ds, mockVerifyLeaderProof).expect("chain init")
+    var chain = Chain.init(memKvStore(), ds, mockVerifyLeaderProof).expect("chain init")
     let genesis = ds.eras.start_time_of_era(0)
     chain.wallclock = proc(): WallclockSeconds = genesis + 10
     check chain.currentWallclockSlot() == 10
@@ -154,7 +155,7 @@ suite "chain/epoch wiring (devnet deployment settings)":
     check chain.currentWallclockSlot() == 0
 
   test "tryApplyBlock ingests a child of genesis end-to-end":
-    var chain = Chain.init(ds, mockVerifyLeaderProof).valueOr:
+    var chain = Chain.init(memKvStore(), ds, mockVerifyLeaderProof).valueOr:
       check false
       return
     let
@@ -169,7 +170,7 @@ suite "chain/epoch wiring (devnet deployment settings)":
     check dup.isErr and dup.error.kind == BlockApplyErrorKind.AlreadyApplied
 
   test "tryApplyBlock rejects a slot beyond the wallclock":
-    var chain = Chain.init(ds, mockVerifyLeaderProof).valueOr:
+    var chain = Chain.init(memKvStore(), ds, mockVerifyLeaderProof).valueOr:
       check false
       return
     let
@@ -390,7 +391,7 @@ suite "chain/epoch wiring (devnet deployment settings)":
       appliedState.epochs.nextEpoch.epoch == 2
 
   test "tryApplyBlock rejects statelessly invalid transaction with detailed error":
-    var chain = Chain.init(ds, mockVerifyLeaderProof).valueOr:
+    var chain = Chain.init(memKvStore(), ds, mockVerifyLeaderProof).valueOr:
       check false
       return
     let
