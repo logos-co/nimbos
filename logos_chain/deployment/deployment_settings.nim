@@ -144,9 +144,12 @@ func validateEra(eras: EraSchedule, n: int): Result[void, string] =
   # This release has lottery constants only for some `f`.
   need(isSupportedLotteryF(c.slotActivationCoeff),
     "slot_activation_coeff has no lottery constants in this release")
-  # Proof of Quota: "a quota may be at most 2^20 - 1". No rule of the era
-  # record states this bound, so this release checks it at load.
+  # Proof of Quota: "a quota may be at most 2^20 - 1".
   # https://github.com/logos-co/logos-lips/blob/a35a3dca7bf1c7f134e3bbc8d2d057965c4bdb3d/docs/blockchain/raw/proof-of-quota.md#constraints
+  # lips PR #618 makes the two checks below rules of the era record: "the
+  # leadership quota Q_L ... is at most 2^20 - 1, and so is the core quota
+  # Q_C ... at N = `minimum_network_size`".
+  # https://github.com/logos-co/logos-lips/pull/618
   need(
     blend.numBlendLayers.u128 * (blend.dataReplicationFactor.u128 + 1.u128) <
       MaxCircuitQuota.u128,

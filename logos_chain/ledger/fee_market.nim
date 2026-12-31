@@ -70,8 +70,9 @@ func update_base_fee*(
     numerator = u256(base_fee) *
       (u256(phi.den - phi.num) * target + u256(phi.num) * u256(g_avg))
   # The spec at this version does not say what occurs when the new fee is
-  # above `uint64`. This release keeps the low 64 bits. lips PR #393 (not
-  # merged) adds a ceiling: https://github.com/logos-co/logos-lips/pull/393
+  # above `uint64`. This release keeps the low 64 bits. lips PR #609 (not
+  # merged) caps the fee at 2^64 - 1:
+  # https://github.com/logos-co/logos-lips/pull/609
   ceil_div(numerator, u256(phi.den) * target).truncate(uint64)
 
 func update_usage*(
@@ -107,10 +108,12 @@ func update_storage_price*(
         ceil_div(price * upNum, den)
       else:
         ceil_div(price * consumed, ema)
-  # The spec at this version does not say what occurs when the new price is
-  # above `uint64`. This release keeps the low 64 bits. lips PR #573 (not
-  # merged) makes the price a `TokenValue`:
+  # lips PR #573 bounds the price by ceil(10^19 * (1 + alpha)):
   # https://github.com/logos-co/logos-lips/pull/573
+  # This bound is above `uint64` for an `alpha` above approximately 0.8447,
+  # and no rule of the era record limits `alpha` to that value. For such a
+  # record, this release keeps the low 64 bits. lips PR #623 (not merged)
+  # adds the rule: https://github.com/logos-co/logos-lips/pull/623
   newPrice.truncate(uint64)
 
 func updateExecutionMarket*(
