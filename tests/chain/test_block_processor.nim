@@ -92,8 +92,9 @@ suite "chain/block_processor":
         not bp.orphanEvent.isSet
         (await bp.addBlock(b3)).error.kind == BlockApplyErrorKind.OrphanBuffered
         not bp.orphanEvent.isSet
-        # Gossip source buffers orphan and triggers orphanEvent
-        (await bp.addProposalBlock(p2)).error.kind == BlockApplyErrorKind.OrphanBuffered
+        # Gossip source buffers orphan directly and triggers orphanEvent
+        bp.processProposal(p2, getRandomPeerId()) == ValidationResult.Ignore
+        bp.orphanPool.hasOrphan(blockId(p2.header))
         bp.orphanEvent.isSet
 
   asyncTest "addBlock deduplicates in-flight blocks immediately":
@@ -584,5 +585,174 @@ suite "chain/block_processor":
         bp.processProposal(p2, peer) == ValidationResult.Ignore
         bp.processProposal(p4, peer) == ValidationResult.Ignore
         bp.orphanPool.isRejected(blockId(p4.header))
+
+  asyncTest "processProposal rejects zero-stake proposal":
+    let
+      rejectingPol: LeaderProofVerifier = proc(
+          proof: ProofOfLeadership, public: LeaderPublic): Result[bool, PolLoadError] {.
+          gcsafe, raises: [].} =
+        ok(false)
+      polChain = initTestChain(genesisBlk, verifier = rejectingPol)
+    withProcessor(polChain):
+      let
+        badP = childProposal(genesisBlk.header, gid, SlotNumber(1), [])
+        badId = blockId(badP.header)
+      check:
+        bp.processProposal(badP, getRandomPeerId()) == ValidationResult.Reject
+        bp.queueLen == 0
+        bp.orphanPool.isRejected(badId)
+
+  asyncTest "processProposal avoids duplicate PoL check on valid proposal":
+    var polCalls = 0
+    let
+      countingPol: LeaderProofVerifier = proc(
+          proof: ProofOfLeadership, public: LeaderPublic): Result[bool, PolLoadError] {.
+          gcsafe, raises: [].} =
+        {.cast(gcsafe).}:
+          inc polCalls
+        ok(true)
+      polChain = initTestChain(genesisBlk, verifier = countingPol)
+    withProcessor(polChain):
+      let
+        goodP = childProposal(genesisBlk.header, gid, SlotNumber(1), [])
+        goodId = blockId(goodP.header)
+      check:
+        bp.processProposal(goodP, getRandomPeerId()) == ValidationResult.Accept
+        waitUntil(bp.consensus.canonicalTip.id == goodId)
+        polCalls == 1
+
+  asyncTest "processProposal ignores local PoL verifier error and prunes buffered descendants":
+    let
+      uninitPol: LeaderProofVerifier = proc(
+          proof: ProofOfLeadership, public: LeaderPublic): Result[bool, PolLoadError] {.
+          gcsafe, raises: [].} =
+        err(PolLoadError.VkNotLoaded)
+      polChain = initTestChain(genesisBlk, verifier = uninitPol)
+    withProcessor(polChain):
+      let
+        p1 = childProposal(genesisBlk.header, gid, SlotNumber(1), [])
+        id1 = blockId(p1.header)
+        b2 = childBlock(p1.header, id1, SlotNumber(2), [])
+        id2 = blockId(b2.header)
+      check:
+        bp.orphanPool.addOrphan(admitBlock(b2).get)
+        bp.orphanPool.len == 1
+        bp.processProposal(p1, getRandomPeerId()) == ValidationResult.Ignore
+        bp.queueLen == 0
+        bp.orphanPool.len == 0
+        not bp.orphanPool.isRejected(id1)
+        not bp.orphanPool.isRejected(id2)
+
+  asyncTest "processProposal ignores when blockQueue is full":
+    let bp = BlockProcessor.new(chain, maxQueueSize = 2)
+    bp.start()
+    try:
+      let
+        p1 = childProposal(genesisBlk.header, gid, SlotNumber(1), [])
+        p2 = childProposal(genesisBlk.header, gid, SlotNumber(2), [])
+        p3 = childProposal(genesisBlk.header, gid, SlotNumber(3), [])
+        peer = getRandomPeerId()
+      check:
+        bp.processProposal(p1, peer) == ValidationResult.Accept
+        bp.processProposal(p2, peer) == ValidationResult.Accept
+        bp.queueLen == 2
+        bp.isQueueFull
+        bp.processProposal(p3, peer) == ValidationResult.Ignore
+        bp.queueLen == 2
+    finally:
+      await bp.stop()
+
+  asyncTest "addBlock returns QueueFull when blockQueue is full after deduplication":
+    let bp = BlockProcessor.new(chain, maxQueueSize = 2)
+    bp.start()
+    try:
+      let
+        b0 = childBlock(genesisBlk.header, gid, SlotNumber(1), [])
+        b1 = childBlock(b0.header, blockId(b0.header), SlotNumber(2), [])
+        b2 = childBlock(b0.header, blockId(b0.header), SlotNumber(3), [])
+        b3 = childBlock(b0.header, blockId(b0.header), SlotNumber(4), [])
+      check (await bp.addBlock(b0)).isOk
+      let
+        f1 = bp.addBlock(b1)
+        f2 = bp.addBlock(b2)
+        appliedFut = bp.addBlock(b0)
+        inFlightFut = bp.addBlock(b1)
+        fullFut = bp.addBlock(b3)
+      check:
+        bp.isQueueFull
+        appliedFut.completed
+        appliedFut.value.error.kind == BlockApplyErrorKind.AlreadyApplied
+        inFlightFut.completed
+        inFlightFut.value.error.kind == BlockApplyErrorKind.InFlight
+        fullFut.completed
+        fullFut.value.error.kind == BlockApplyErrorKind.QueueFull
+        (await f1).isOk
+        (await f2).isOk
+    finally:
+      await bp.stop()
+
+  asyncTest "promoted orphans bypass full blockQueue and apply":
+    let bp = BlockProcessor.new(chain, maxQueueSize = 1)
+    bp.start()
+    try:
+      let
+        b1 = childBlock(genesisBlk.header, gid, SlotNumber(1), [])
+        id1 = blockId(b1.header)
+        b2a = childBlock(b1.header, id1, SlotNumber(2), [])
+        id2a = blockId(b2a.header)
+        b2b = childBlock(b1.header, id1, SlotNumber(3), [])
+        id2b = blockId(b2b.header)
+      check:
+        bp.orphanPool.addOrphan(admitBlock(b2a).get)
+        bp.orphanPool.addOrphan(admitBlock(b2b).get)
+        (await bp.addBlock(b1)).isOk
+        bp.queueLen == 2
+        bp.isQueueFull
+        waitUntil(bp.consensus.hasBlock(id2a) and bp.consensus.hasBlock(id2b))
+    finally:
+      await bp.stop()
+
+  asyncTest "processProposal returns Ignore for orphan proposals while buffering locally":
+    let bp = BlockProcessor.new(chain, maxQueueSize = 1)
+    bp.start()
+    try:
+      let
+        p1 = childProposal(genesisBlk.header, gid, SlotNumber(1), [])
+        bUnknown = childBlock(genesisBlk.header, gid, SlotNumber(2), [])
+        pOrphan = childProposal(bUnknown.header, blockId(bUnknown.header), SlotNumber(3), [])
+        orphanId = blockId(pOrphan.header)
+        peer = getRandomPeerId()
+      check:
+        bp.processProposal(p1, peer) == ValidationResult.Accept
+        bp.isQueueFull
+        bp.processProposal(pOrphan, peer) == ValidationResult.Ignore
+        bp.orphanPool.hasOrphan(orphanId)
+        bp.orphanEvent.isSet
+        bp.queueLen == 1
+    finally:
+      await bp.stop()
+
+  asyncTest "queued proposal whose parent fork is pruned by LIB is rejected instead of buffered":
+    withProcessor(chain):
+      bp.switchToOnline()
+      let
+        b1 = childBlock(genesisBlk.header, gid, SlotNumber(1), [])
+        idB1 = blockId(b1.header)
+        a1 = childBlock(genesisBlk.header, gid, SlotNumber(2), [])
+        idA1 = blockId(a1.header)
+        a2 = childBlock(a1.header, idA1, SlotNumber(4), [])
+        p2 = childProposal(b1.header, idB1, SlotNumber(7), [])
+        idP2 = blockId(p2.header)
+      check:
+        (await bp.addBlock(b1)).isOk
+        (await bp.addBlock(a1)).isOk
+      let fA2 = bp.addBlock(a2)
+      check:
+        bp.processProposal(p2, getRandomPeerId()) == ValidationResult.Accept
+        (await fA2).isOk
+        bp.consensus.latestImmutable.id == idA1
+        waitUntil(bp.orphanPool.isRejected(idP2))
+        bp.orphanPool.len == 0
+        not bp.consensus.hasBlock(idP2)
 
 {.pop.}

@@ -41,6 +41,7 @@ type
     header: Header
     signature: Ed25519Signature
     uncleHeaders: UncleHeaders
+    headerState: Opt[LedgerState]
     case txsVerified: bool
     of false:
       txs: BlockTxs
@@ -222,26 +223,35 @@ proc validatePol*(
     blk: AdmittedBlock,
     ledger: Ledger[BlockId],
 ): Result[LedgerState, BlockValidationError] =
-  ## Tier 3a: verifies the PoL of `blk` against its parent state and returns
-  ## the state after the header.
-  let parentState = ledger.state(blk.header.parentBlock).valueOr:
-    return err(BlockValidationError(
-      kind: BlockValidationErrorKind.HeaderRejected,
-      ledgerError: LedgerError.ParentNotFound,
-    ))
+  ## Tier 3a: consumes the gate-validated header state on `blk` if present,
+  ## otherwise verifies the PoL of `blk` against its parent state.
+  let afterHeader = move(blk.headerState).valueOr:
+    let parentState = ledger.state(blk.header.parentBlock).valueOr:
+      return err(BlockValidationError(
+        kind: BlockValidationErrorKind.HeaderRejected,
+        ledgerError: LedgerError.ParentNotFound,
+      ))
+    parentState.tryApplyHeader(
+      blk.header.slot,
+      blk.header.proofOfLeadership,
+      blk.uncleHeaders.asSeq.mapIt(it.header.slot),
+      ledger.config,
+      ledger.leaderProofVerifier,
+    ).valueOr:
+      return err(BlockValidationError(
+        kind: BlockValidationErrorKind.HeaderRejected,
+        ledgerError: error,
+      ))
+  ok(afterHeader)
 
-  var afterHeader = parentState.tryApplyHeader(
-    blk.header.slot,
-    blk.header.proofOfLeadership,
-    blk.uncleHeaders.asSeq.mapIt(it.header.slot),
-    ledger.config,
-    ledger.leaderProofVerifier,
-  ).valueOr:
-    return err(BlockValidationError(
-      kind: BlockValidationErrorKind.HeaderRejected,
-      ledgerError: error,
-    ))
-  ok(move(afterHeader))
+proc preValidatePol*(
+    blk: AdmittedBlock,
+    ledger: Ledger[BlockId],
+): Result[void, BlockValidationError] =
+  ## Verifies the PoL of `blk` at the gossip gate and caches the post-header
+  ## state on `blk` for block application.
+  blk.headerState = Opt.some(?validatePol(blk, ledger))
+  ok()
 
 proc validateStatelessTransactions*(
     blk: AdmittedBlock,
@@ -297,10 +307,10 @@ proc validateStatelessTransactions*(
 proc prepareBlockUpdate*(
     blk: ValidBlock,
     ledger: Ledger[BlockId],
-    headerState: LedgerState,
+    headerState: sink LedgerState,
 ): Result[LedgerState, BlockValidationError] =
   ## Executes state transitions via `ledger.prepareUpdate` on a validated block.
-  var prepared = ledger.prepareUpdate(
+  let prepared = ledger.prepareUpdate(
     blk.header.slot, blockId(blk.header), headerState, blk.txs
   ).valueOr:
     return err(BlockValidationError(
@@ -308,7 +318,7 @@ proc prepareBlockUpdate*(
       ledgerError: error,
     ))
 
-  ok(move(prepared))
+  ok(prepared)
 
 func createGenesisBlock*(validGenesisTx: ValidGenesisMantleTx): ValidBlock =
   ## GENESIS_BLOCK = (GENESIS_HEADER, [GENESIS_MANTLE_TX]); the zero signature

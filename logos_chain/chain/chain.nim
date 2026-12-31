@@ -49,6 +49,7 @@ type
     OrphanBuffered
     OrphanAlreadyBuffered
     UncleRejected
+    QueueFull
 
   BlockApplyError* = object
     case kind*: BlockApplyErrorKind
@@ -73,7 +74,7 @@ func isRecoverable*(kind: BlockApplyErrorKind): bool =
   case kind
   of BlockApplyErrorKind.AlreadyApplied, BlockApplyErrorKind.InFlight,
       BlockApplyErrorKind.FutureSlot, BlockApplyErrorKind.OrphanBuffered,
-      BlockApplyErrorKind.OrphanAlreadyBuffered:
+      BlockApplyErrorKind.OrphanAlreadyBuffered, BlockApplyErrorKind.QueueFull:
     true
   of BlockApplyErrorKind.InvalidStructure, BlockApplyErrorKind.UnviableFork,
       BlockApplyErrorKind.AlreadyRejected, BlockApplyErrorKind.InvalidAncestor,
@@ -293,7 +294,7 @@ proc checkViability(
     return err(BlockApplyError(kind: FutureSlot))
   ok(id)
 
-func shouldRemember(err: LedgerError): bool =
+func shouldRemember*(err: LedgerError): bool =
   ## `BlockId` commits to `tx.ops` via `bodyRoot`, not `tx.opProofs`.
   ## A peer can tamper with `opProofs` on a valid block to trigger proof or
   ## fee-overflow errors (`mandatory_fees` sizes `opProofs` before `tryApplyTx`
@@ -373,7 +374,7 @@ func shouldRemember(err: StatelessLedgerError): bool =
       StatelessLedgerError.OperationDataExceeded:
     true
 
-proc rejectOrPrune(pool: OrphanPool, id: BlockId, remember: bool) =
+proc rejectOrPrune*(pool: OrphanPool, id: BlockId, remember: bool) =
   if remember:
     pool.reject(id)
   else:
@@ -382,7 +383,7 @@ proc rejectOrPrune(pool: OrphanPool, id: BlockId, remember: bool) =
 proc applyValidBlock(
     chain: var Chain,
     validBlk: ValidBlock,
-    headerState: LedgerState,
+    headerState: sink LedgerState,
     id: BlockId,
     curSlot: SlotNumber,
 ): Result[void, BlockApplyError] =
@@ -430,21 +431,6 @@ type
     ParentPresent
     Orphan
 
-proc admitOrBuffer(
-    chain: var Chain,
-    status: TopologyStatus,
-    admittedBlk: AdmittedBlock,
-    id: BlockId,
-    curSlot: SlotNumber,
-): Result[void, BlockApplyError] =
-  case status
-  of TopologyStatus.Orphan:
-    if not chain.orphanPool.addOrphan(admittedBlk):
-      return err(BlockApplyError(kind: OrphanAlreadyBuffered))
-    err(BlockApplyError(kind: OrphanBuffered))
-  of TopologyStatus.ParentPresent:
-    chain.applyAdmittedBlock(admittedBlk, id, curSlot)
-
 func checkTopology*(
     header: Header,
     consensus: ConsensusState,
@@ -462,11 +448,10 @@ func checkTopology*(
 
   ok(if missing: TopologyStatus.Orphan else: TopologyStatus.ParentPresent)
 
-proc tryApplyPromotedOrphan*(
+proc tryApplyAdmitted(
     chain: var Chain,
     admittedBlk: AdmittedBlock,
 ): Result[void, BlockApplyError] =
-  ## Directly applies an admitted block promoted from the orphan pool.
   let
     curSlot = chain.currentWallclockSlot()
     hdr = header(admittedBlk)
@@ -479,6 +464,13 @@ proc tryApplyPromotedOrphan*(
     return err(BlockApplyError(kind: UnviableFork))
 
   chain.applyAdmittedBlock(admittedBlk, id, curSlot)
+
+proc tryApplyPromotedOrphan*(
+    chain: var Chain,
+    admittedBlk: AdmittedBlock,
+): Result[void, BlockApplyError] =
+  ## Directly applies an admitted block promoted from the orphan pool.
+  chain.tryApplyAdmitted(admittedBlk)
 
 proc tryApplyBlock*(
     chain: var Chain,
@@ -494,24 +486,23 @@ proc tryApplyBlock*(
     admittedBlk = admitBlock(blk).valueOr:
       return err(toBlockApplyError(error))
 
-  chain.admitOrBuffer(status, admittedBlk, id, curSlot)
+  case status
+  of TopologyStatus.Orphan:
+    if not chain.orphanPool.addOrphan(admittedBlk):
+      return err(BlockApplyError(kind: OrphanAlreadyBuffered))
+    err(BlockApplyError(kind: OrphanBuffered))
+  of TopologyStatus.ParentPresent:
+    chain.applyAdmittedBlock(admittedBlk, id, curSlot)
 
 proc tryApplyProposalBlock*(
     chain: var Chain,
     admittedBlk: AdmittedBlock,
 ): Result[void, BlockApplyError] =
-  ## Applies a proposal that the gossip gate admitted, or buffers it as an
-  ## orphan. Only the rules that need chain state run here.
+  ## Applies a `ParentPresent` proposal that the gossip gate admitted.
+  ## Only the rules that need chain state run here.
   # The gate resolved the references, so the mempool is not read again. A
   # second read could miss a transaction that the mempool evicted after the
   # gate accepted, and drop a proposal that was already forwarded.
-  let
-    curSlot = chain.currentWallclockSlot()
-    id = ?chain.checkViability(admittedBlk.header, curSlot)
-    status = checkTopology(admittedBlk.header, chain.consensus, chain.ledger).valueOr:
-      chain.orphanPool.reject(id)
-      return err(error)
-
-  chain.admitOrBuffer(status, admittedBlk, id, curSlot)
+  chain.tryApplyAdmitted(admittedBlk)
 
 {.pop.}
