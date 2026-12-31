@@ -48,7 +48,7 @@ proc prepareUpdateWithHeader[Id](
     ?parent.tryApplyHeader(slot, proof, [], l.config, l.leaderProofVerifier)
   l.prepareUpdate(slot, default(Hash32), afterHeader, txs)
 
-from ./test_helpers import testLedgerConfig
+from ./test_helpers import acceptAllZkSig, testLedgerConfig
 
 const
   testsDir = currentSourcePath.rsplit({os.DirSep, os.AltSep}, 1)[0]
@@ -181,6 +181,35 @@ suite "tryApplyTx — channel ops":
     check s0.latestUtxos.len == 1
     check s0.latestUtxos.contains(note.id)
     check s0.mantleLedger.channelNotes.isEmpty
+
+  test "ChannelWithdraw releases a note for a subsequent Transfer in the same transaction":
+    let
+      cid = mkChannelId(2)
+      note = mkUtxo(value = 100, pkSeed = 1)
+      outNote = mkNote(80, pkSeed = 2)
+      transfer = TransferPayload(
+        inputs: Inputs(noteIds: @[note.id]),
+        outputs: Outputs(notes: @[outNote]))
+      minted = Utxo(opId: opId(transfer).get, outputIndex: 0, note: outNote)
+      vtx = block:
+        var stx = txWithPlaceholderProofs([
+          createChannelWithdrawOp(
+            ChannelWithdrawPayload(channel: cid, inputs: Inputs(noteIds: @[note.id]))),
+          createTransferOp(transfer)])
+        let txHash = mantleTxHash(stx.tx).get
+        stx.opProofs[0].channelWithdrawOpProof = ChannelMultiSigProof(
+          signatures: @[sign(testTxKeyPair.seckey, txHash)],
+          indexes: @[ChannelKeyIndex(0)])
+        validateMantleTxStateless(mkHashedSignedTx(stx, txHash)).get
+    var s0 = mkChannelState([note], cid, testTxKeyPair.pubkey, [note])
+    check:
+      s0.tryApplyTx(
+        vtx, 0, 0, testLedgerConfig, acceptAllPoq, acceptAllZkSig
+      ).get == 20'u64.to(Balance)
+      s0.mantleLedger.channelNotes.isEmpty
+      s0.latestUtxos.len == 1
+      not s0.latestUtxos.contains(note.id)
+      s0.latestUtxos.contains(minted.id)
 
   test "ChannelTransfer keeps the balance at zero while rewriting the notes":
     let

@@ -11,7 +11,7 @@
 {.push raises: [], gcsafe.}
 
 import
-  std/[sequtils, sets, tables],
+  std/[sequtils, sets],
   ./poc_verifier,
   ./primitives,
   ./operations,
@@ -72,7 +72,9 @@ proc validateMantleTxStateless*(
   var
     spentInputs: HashSet[NoteId]
     withdrawnInputs: HashSet[NoteId]
-    declaredNotes: Table[NoteId, set[ServiceType]]
+    # ServiceType has one variant (`bn`); track `(NoteId, ServiceType)` if a
+    # second service is added, since SDP allows one note across distinct services.
+    declaredNotes: HashSet[NoteId]
     hasSigCrypto = false
     hasHeavyZk = false
 
@@ -80,15 +82,18 @@ proc validateMantleTxStateless*(
     if inputs.noteIds.len == 0:
       return err(StatelessLedgerError.EmptyInputs)
     for id in inputs.noteIds:
-      if id in declaredNotes:
-        return err(StatelessLedgerError.NoteConflict)
+      # ChannelWithdraw only unregisters `id` from `channelNotes` without
+      # spending the UTXO, so a later Transfer or ChannelDeposit in the same tx
+      # can consume it; ChannelWithdraw and ChannelTransfer require a
+      # channel-owned note and conflict with `withdrawnInputs`.
       when tag == OpPayloadTag.ChannelWithdraw:
-        if id in spentInputs or withdrawnInputs.containsOrIncl(id):
+        if id in declaredNotes or id in spentInputs or
+            withdrawnInputs.containsOrIncl(id):
           return err(StatelessLedgerError.NoteConflict)
       else:
-        when tag == OpPayloadTag.ChannelTransfer:
-          if id in withdrawnInputs:
-            return err(StatelessLedgerError.NoteConflict)
+        if id in declaredNotes or
+            (tag == OpPayloadTag.ChannelTransfer and id in withdrawnInputs):
+          return err(StatelessLedgerError.NoteConflict)
         if spentInputs.containsOrIncl(id):
           return err(StatelessLedgerError.DoubleSpend)
 
@@ -136,14 +141,9 @@ proc validateMantleTxStateless*(
     of SdpDeclare:
       template decl: untyped = op.payload.sdpDeclare
       ?validateLocators(decl)
-      if decl.serviceNoteId in spentInputs:
+      if decl.serviceNoteId in spentInputs or
+          declaredNotes.containsOrIncl(decl.serviceNoteId):
         return err(StatelessLedgerError.NoteConflict)
-      declaredNotes.withValue(decl.serviceNoteId, services):
-        if decl.serviceType in services[]:
-          return err(StatelessLedgerError.NoteConflict)
-        services[].incl(decl.serviceType)
-      do:
-        declaredNotes[decl.serviceNoteId] = {decl.serviceType}
       hasSigCrypto = true
 
     of SdpWithdraw, SdpActive, ClaimPowReward:
