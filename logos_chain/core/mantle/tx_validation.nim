@@ -11,7 +11,7 @@
 {.push raises: [], gcsafe.}
 
 import
-  std/[sets, sequtils],
+  std/[sequtils, sets],
   ./poc_verifier,
   ./primitives,
   ./operations,
@@ -70,15 +70,32 @@ proc validateMantleTxStateless*(
     return err(StatelessLedgerError.InvalidProof)
 
   var
-    allInputs: HashSet[NoteId]
+    spentInputs: HashSet[NoteId]
+    withdrawnInputs: HashSet[NoteId]
+    # ServiceType has one variant (`bn`); track `(NoteId, ServiceType)` if a
+    # second service is added, since SDP allows one note across distinct services.
+    declaredNotes: HashSet[NoteId]
     hasSigCrypto = false
     hasHeavyZk = false
 
-  template checkInputs(inputs: Inputs): untyped =
+  template checkInputs(inputs: Inputs, tag: static OpPayloadTag): untyped =
     if inputs.noteIds.len == 0:
       return err(StatelessLedgerError.EmptyInputs)
-    if inputs.noteIds.anyIt(allInputs.containsOrIncl(it)):
-      return err(StatelessLedgerError.DoubleSpend)
+    for id in inputs.noteIds:
+      # ChannelWithdraw only unregisters `id` from `channelNotes` without
+      # spending the UTXO, so a later Transfer or ChannelDeposit in the same tx
+      # can consume it; ChannelWithdraw and ChannelTransfer require a
+      # channel-owned note and conflict with `withdrawnInputs`.
+      when tag == OpPayloadTag.ChannelWithdraw:
+        if id in declaredNotes or id in spentInputs or
+            withdrawnInputs.containsOrIncl(id):
+          return err(StatelessLedgerError.NoteConflict)
+      else:
+        if id in declaredNotes or
+            (tag == OpPayloadTag.ChannelTransfer and id in withdrawnInputs):
+          return err(StatelessLedgerError.NoteConflict)
+        if spentInputs.containsOrIncl(id):
+          return err(StatelessLedgerError.DoubleSpend)
 
   # Phase 1: Structural, bounds, and payload shape checks
   for i in 0 ..< stx.tx.ops.len:
@@ -90,7 +107,7 @@ proc validateMantleTxStateless*(
     case op.payload.kind
     of Transfer:
       template t: untyped = op.payload.transfer
-      checkInputs(t.inputs)
+      checkInputs(t.inputs, OpPayloadTag.Transfer)
       ?assert_valid_output(t.outputs.notes)
 
     of ChannelDeposit:
@@ -99,14 +116,14 @@ proc validateMantleTxStateless*(
       # deposit would otherwise pass this function.
       template cd: untyped = op.payload.channelDeposit
       ?checkOperationData(cd.metadata)
-      checkInputs(cd.inputs)
+      checkInputs(cd.inputs, OpPayloadTag.ChannelDeposit)
 
     of ChannelWithdraw:
-      checkInputs(op.payload.channelWithdraw.inputs)
+      checkInputs(op.payload.channelWithdraw.inputs, OpPayloadTag.ChannelWithdraw)
 
     of ChannelTransfer:
       template ct: untyped = op.payload.channelTransfer
-      checkInputs(ct.inputs)
+      checkInputs(ct.inputs, OpPayloadTag.ChannelTransfer)
       ?assert_valid_output(ct.outputs.notes)
 
     of ChannelConfig:
@@ -122,7 +139,11 @@ proc validateMantleTxStateless*(
       hasSigCrypto = true
 
     of SdpDeclare:
-      ?validateLocators(op.payload.sdpDeclare)
+      template decl: untyped = op.payload.sdpDeclare
+      ?validateLocators(decl)
+      if decl.serviceNoteId in spentInputs or
+          declaredNotes.containsOrIncl(decl.serviceNoteId):
+        return err(StatelessLedgerError.NoteConflict)
       hasSigCrypto = true
 
     of SdpWithdraw, SdpActive, ClaimPowReward:
