@@ -272,10 +272,9 @@ proc tryInclude*(
     candidate, tx, b.slot, b.cfg, totalCost, execGas, storageGas,
     nextTotals, verifyPoq, verifyZk)
   # The rewards use the era of the slot of the block.
-  let era = b.cfg.eras.era_of_slot(b.slot)
   ?checkBlockRewards(
     candidate, nextTotals.feeCollected, nextTotals.feeTip,
-    b.cfg.eras.parameters(era).blockRewards, b.cfg)
+    b.cfg.eras.parametersOfSlot(b.slot).blockRewards, b.cfg)
   let unlocked = unlockedNoteIds(tx, b.state)
   b.state = move(candidate)
   b.totals = nextTotals

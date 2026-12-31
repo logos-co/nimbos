@@ -493,8 +493,8 @@ proc applyTxStep*(
   totals.executionGas = totals.executionGas.checkedAdd(execGas).valueOr:
     return err(GasOverflow)
   # `G_max` comes from the era of the slot of the block.
-  let era = cfg.eras.era_of_slot(slot)
-  if totals.executionGas > cfg.eras.parameters(era).executionMarket.maxGasPerBlock:
+  if totals.executionGas >
+      cfg.eras.parametersOfSlot(slot).executionMarket.maxGasPerBlock:
     return err(TooMuchExecutionGas)
   # Per-epoch usage counter driving the storage market (spec C_usage).
   s.feeMarket.storageGasConsumedInEpoch =
@@ -518,8 +518,7 @@ proc tryApplyTxns*(
     totals: BlockTxTotals
   # The gas profile, the market and the rewards use the era of the slot of
   # the block.
-  let era = cfg.eras.era_of_slot(slot)
-  template record: EraParameters = cfg.eras.parameters(era)
+  template record: EraParameters = cfg.eras.parametersOfSlot(slot)
   for tx in txs:
     let (totalCost, execGas, storageGas) =
       ?s.mandatory_fees(tx, record.gasProfile)

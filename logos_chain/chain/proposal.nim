@@ -142,8 +142,7 @@ proc selectProposalReferences*(
   let
     workingLedger = tipLedgerState.advanceEpochAndMarket(currentSlot, cfg).valueOr:
       return err(ProposalError.EpochAdvanceFailed)
-    era = cfg.eras.era_of_slot(currentSlot)
-  template record: EraParameters = cfg.eras.parameters(era)
+  template record: EraParameters = cfg.eras.parametersOfSlot(currentSlot)
 
   var
     refs = newSeqOfCap[Hash32](maxTxs)
