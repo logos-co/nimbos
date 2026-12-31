@@ -25,8 +25,9 @@ import
 from ../core/mantle/primitives import TokenValue
 from ../core/types import blockId, createGenesisHeader
 from ../ledger/sdp/blend_rewards import MaxCircuitQuota
+from ../ledger/sdp/blend_token import coreQuota
 from ../ledger/sdp/state import SnapshotFinalizationDelay
-from ../zk/pol_lottery import Bn254POrder, isSupportedLotteryF
+from ../zk/pol_lottery import isSupportedLotteryF
 
 export dom, deployment_settings_helpers, schedule
 
@@ -44,22 +45,6 @@ type
     protocolNames*: ProtocolNames
     genesisPool*: TokenValue ## POW_REWARD_POOL_GENESIS
     genesisState*: GenesisState
-
-func rewardTargetCap*(c: CryptarchiaParameters): UInt256 =
-  ## `REWARD_TARGET_CAP`: the field modulus shifted right by `minimum_difficulty`.
-  if c.minimumDifficulty >= 256:
-    0.u256
-  else:
-    Bn254POrder shr int(c.minimumDifficulty)
-
-func rewardTargetFloor*(c: CryptarchiaParameters): uint64 =
-  ## `REWARD_TARGET_FLOOR`: max(1, ceil(F / (P - F))). Requires `F < P`.
-  # ceil(F / d) is (F + d - 1) div d. With d = P - F the dividend is P - 1,
-  # so no sum can overflow.
-  let
-    f = c.emaSmoothingFactor
-    p = c.emaSmoothingPrecision
-  max(1'u64, (p - 1) div (p - f))
 
 func validateStructure(root: YamlNode): Result[void, string] =
   template needPath(path: openArray[string]) =
@@ -151,39 +136,37 @@ proc parseDeploymentSettings*(
 
 func validateEra(eras: EraSchedule, n: int): Result[void, string] =
   ## The checks of one era that `validate` of the record does not make.
-  # lips PR #599 makes the first three checks rules of the era
-  # record: https://github.com/logos-co/logos-lips/pull/599
   template c: CryptarchiaParameters = eras.parameters(n).cryptarchia
   template blend: BlendParameters = eras.parameters(n).blend
   template need(cond: bool, msg: string) =
     if not cond:
       return err("deployment-settings: eras: entry " & $n & ": " & msg)
-  # Proof of Work, Parameters: "F < P". P - F is a divisor of the floor.
-  # https://github.com/logos-co/logos-lips/blob/a35a3dca7bf1c7f134e3bbc8d2d057965c4bdb3d/docs/blockchain/raw/proof-of-work.md#parameters
-  # The spec states this only in a code comment.
-  need(c.emaSmoothingFactor < c.emaSmoothingPrecision,
-    "ema_smoothing_factor must be below ema_smoothing_precision")
-  # Proof of Work, Parameters: REWARD_TARGET_CAP is above REWARD_TARGET_FLOOR
-  # and at most p - 1.
-  let cap = c.rewardTargetCap
-  need(cap > c.rewardTargetFloor.u256 and cap <= Bn254POrder - 1.u256,
-    "minimum_difficulty must give a cap above the floor and at most p - 1")
-  # Blend, Core Quota: "C · β_max > 0". The rounds of an epoch are its
-  # slots, and `validate` makes them at least 1.
-  # https://github.com/logos-co/logos-lips/blob/a35a3dca7bf1c7f134e3bbc8d2d057965c4bdb3d/docs/blockchain/raw/blend-protocol.md#core-quota
-  need(blend.numBlendLayers > 0 and blend.messageFrequencyPerRound.num > 0,
-    "num_blend_layers and message_frequency_per_round must be above 0")
   # This release has lottery constants only for some `f`.
   need(isSupportedLotteryF(c.slotActivationCoeff),
     "slot_activation_coeff has no lottery constants in this release")
-  # Proof of Quota: "a quota may be at most 2^20 - 1". No rule of the era
-  # record states this bound, so this release checks it at load.
+  # Proof of Quota: "a quota may be at most 2^20 - 1".
   # https://github.com/logos-co/logos-lips/blob/a35a3dca7bf1c7f134e3bbc8d2d057965c4bdb3d/docs/blockchain/raw/proof-of-quota.md#constraints
+  # lips PR #618 makes the two checks below rules of the era record: "the
+  # leadership quota Q_L ... is at most 2^20 - 1, and so is the core quota
+  # Q_C ... at N = `minimum_network_size`".
+  # https://github.com/logos-co/logos-lips/pull/618
   need(
     blend.numBlendLayers.u128 * (blend.dataReplicationFactor.u128 + 1.u128) <
       MaxCircuitQuota.u128,
     "the leader quota num_blend_layers * (1 + data_replication_factor) " &
       "must be below 2^20 in this release")
+  # The same bound holds for the core quota. "If the number of core nodes is
+  # below the minimum number of nodes (Minimal Network Size), then stop and
+  # use regular broadcasting." Thus the largest core quota is at the smallest
+  # permitted network size, which is at least 1:
+  # https://github.com/logos-co/logos-lips/blob/a35a3dca7bf1c7f134e3bbc8d2d057965c4bdb3d/docs/blockchain/raw/blend-protocol.md#core-network
+  let largestCoreQuota = coreQuota(
+      eras.epoch_length(n), blend.messageFrequencyPerRound,
+      blend.numBlendLayers, max(blend.minimumNetworkSize, 1)).valueOr:
+    return err("deployment-settings: eras: entry " & $n &
+      ": the core quota at minimum_network_size does not fit uint64")
+  need(largestCoreQuota < MaxCircuitQuota,
+    "the core quota at minimum_network_size must be below 2^20 in this release")
   # The spec has no bound on the rate. This release refuses a rate above 1,
   # so that the reward is at most the pool. The open spec issue:
   # https://github.com/logos-co/logos-lips/issues/617

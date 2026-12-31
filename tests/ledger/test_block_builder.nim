@@ -235,7 +235,7 @@ suite "ledger/block_builder":
 
     let failRes = builder.tryInclude(
       txOverGas,
-      execGas = MAX_EXECUTION_GAS_PER_BLOCK,
+      execGas = testEraRecord().executionMarket.maxGasPerBlock,
       storageGas = 10,
       totalCost = 0,
       verifyPoq = acceptAllPoq,

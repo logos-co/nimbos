@@ -48,23 +48,23 @@ proc prepareUpdateWithHeader[Id](
     ?parent.tryApplyHeader(slot, proof, [], l.config, l.leaderProofVerifier)
   l.prepareUpdate(slot, default(Hash32), afterHeader, txs)
 
-from ./test_helpers import testLedgerConfig
+from ./test_helpers import
+  mkState, testBlockRewards, testGasProfile, testLedgerConfig
 
 const
   testsDir = currentSourcePath.rsplit({os.DirSep, os.AltSep}, 1)[0]
   fixtureVk = testsDir / "../fixtures/pol/verification_key.json"
 
+template credit(
+    s: LedgerState, totalFeeCollected, totalFeeTip: GasCost,
+    cfg = testLedgerConfig): untyped =
+  ## `creditBlockRewards` with the block rewards of the test record.
+  s.creditBlockRewards(totalFeeCollected, totalFeeTip, testBlockRewards, cfg)
+
 proc mkProvider(seed: byte): ProviderId =
   var bytes: array[EdPublicKeySize, byte]
   bytes[0] = seed
   ProviderId(data: bytes)
-
-proc mkState(utxos: openArray[Utxo]): LedgerState =
-  ## Epoch-seeded genesis-style state under `testLedgerConfig` (zero nonce);
-  ## the bare, un-seeded constructor no longer exists.
-  LedgerState.fromUtxos(
-    utxos, default(FieldElement), testSdpRegistry(), testLedgerConfig
-  ).expect("seed")
 
 proc mkFixtureTransferTx(input: Utxo): ValidSignedMantleTx =
   ## The exact tx shape the committed zksign fixture proof was generated for.
@@ -177,7 +177,7 @@ suite "tryApplyTx — channel ops":
     # Bridged funds never enter or leave the UTXO set, so a channel op can
     # never fund its own fees — a Transfer op in the same tx must.
     check balance == Balance.zero
-    check s0.mandatory_fees(vtx).get.executionGas == Gas(59)
+    check s0.mandatory_fees(vtx, testGasProfile).get.executionGas == Gas(59)
     check s0.latestUtxos.len == 1
     check s0.latestUtxos.contains(note.id)
     check s0.mantleLedger.channelNotes.isEmpty
@@ -213,7 +213,7 @@ suite "tryApplyTx — channel ops":
       minted = Utxo(opId: opId(op).get, outputIndex: 0, note: reassigned)
     check:
       balance == Balance.zero
-      s0.mandatory_fees(vtx).get.executionGas == Gas(59)
+      s0.mandatory_fees(vtx, testGasProfile).get.executionGas == Gas(59)
       not s0.latestUtxos.contains(note.id)
       s0.latestUtxos.contains(minted.id)
       s0.mantleLedger.channelNotes.isChannelNoteOf(minted.id, cid)
@@ -720,9 +720,9 @@ suite "block rewards — per-block leader crediting":
     # fee net of the 10% PoW share: 700 - 70 = 630.
     let
       s0 = mkState([mkUtxo()])
-      s1 = s0.creditBlockRewards(
-        totalFeeCollected = GasCost(700), totalFeeTip = GasCost(250),
-        cfg = testLedgerConfig).expect("credited")
+      s1 = s0.credit(
+        totalFeeCollected = GasCost(700), totalFeeTip = GasCost(250))
+        .expect("credited")
     check:
       s1.blockNumber == 1'u64
       s1.feeWindow.summedFees == u128(630)
@@ -752,14 +752,14 @@ suite "block rewards — per-block leader crediting":
   test "each block accrues the blend share as epoch income":
     # The same fixtures emit a blend share of 57 (60% against leader's 38).
     var s = mkState([mkUtxo()])
-    s = s.creditBlockRewards(GasCost(0), GasCost(0), testLedgerConfig).expect("credited")
+    s = s.credit(GasCost(0), GasCost(0)).expect("credited")
     check s.sdp.blendRewards.epochIncome == 57
-    s = s.creditBlockRewards(GasCost(0), GasCost(0), testLedgerConfig).expect("credited")
+    s = s.credit(GasCost(0), GasCost(0)).expect("credited")
     check s.sdp.blendRewards.epochIncome == 114
 
   test "a rotation without blend providers mints nothing, resets income":
     var s = mkState([mkUtxo()])
-    s = s.creditBlockRewards(GasCost(0), GasCost(0), testLedgerConfig).expect("credited")
+    s = s.credit(GasCost(0), GasCost(0)).expect("credited")
     let utxosBefore = s.latestUtxos.len
     s = s.tryApplyHeader(100'u64, mkProof(), [], testLedgerConfig).expect("rotation")
     check s.latestUtxos.len == utxosBefore
@@ -792,7 +792,7 @@ suite "PoW reward pool":
     # shares are 396 and 595.
     let
       s0 = mkState([mkUtxo(value = 3_009_460_800'u64, pkSeed = 1)])
-      s1 = s0.creditBlockRewards(GasCost(1_000), GasCost(0), testLedgerConfig)
+      s1 = s0.credit(GasCost(1_000), GasCost(0))
         .expect("credited")
     check:
       s1.pow.pendingRefill == 100'u64
@@ -802,13 +802,13 @@ suite "PoW reward pool":
       .expect("rotation")
     check rolled.cryptarchiaLedger.leader.leadersRewards == 360'u64
     # 19 * 10 div 100 = 1: the share rounds down, and it adds to the 100.
-    let second = s1.creditBlockRewards(GasCost(19), GasCost(0), testLedgerConfig)
+    let second = s1.credit(GasCost(19), GasCost(0))
       .expect("credited")
     check second.pow.pendingRefill == 101'u64
     # A share of 0 switches the refill off. The full fee is pooled.
     var noShare = testLedgerConfig
     noShare.pow.powShare = 0
-    let unshared = s0.creditBlockRewards(GasCost(1_000), GasCost(0), noShare)
+    let unshared = s0.credit(GasCost(1_000), GasCost(0), noShare)
       .expect("credited")
     check:
       unshared.pow.pendingRefill == 0'u64
@@ -816,8 +816,8 @@ suite "PoW reward pool":
 
   test "the epoch boundary moves the refill into the pool":
     let
-      s1 = mkState([mkUtxo()]).creditBlockRewards(
-        GasCost(1_000), GasCost(0), testLedgerConfig).expect("credited")
+      s1 = mkState([mkUtxo()]).credit(GasCost(1_000), GasCost(0))
+        .expect("credited")
       next = s1.tryApplyHeader(100'u64, mkProof(), [], testLedgerConfig)
         .expect("epoch 1")
     check:

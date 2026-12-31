@@ -9,7 +9,8 @@
 
 # The links in this file are to SDP 1.8.0, the version that this code
 # follows. In SDP 1.9.0 the service parameters have no `epoch`, but
-# `ServiceParameters` still has it.
+# `ServiceParameters` still has it:
+# https://github.com/logos-co/nimbos/issues/313
 
 {.push raises: [], gcsafe.}
 
@@ -52,11 +53,9 @@ func blendRewardsParams*(
   ## Reward parameters from an era record; rounds per epoch equals slots per
   ## epoch since the round duration is the slot duration.
   template blend: BlendParameters = record.blend
-  let frequency = blend.messageFrequencyPerRound
   BlendRewardsParams(
     roundsPerEpoch: slotsPerEpoch,
-    # Temporary: a float until the core quota uses the exact ratio.
-    messageFrequencyPerRound: float64(frequency.num) / float64(frequency.den),
+    messageFrequencyPerRound: blend.messageFrequencyPerRound,
     numBlendLayers: blend.numBlendLayers,
     dataReplicationFactor: blend.dataReplicationFactor,
     minimumNetworkSize: blend.minimumNetworkSize,
@@ -74,7 +73,6 @@ func init*(
     epoch: 0,
   )
   validateInactivityPeriod(bnParams)
-  validateBlendRewardsParams(rewardsParams)
   T(
     state: SdpState.init(),
     snapshots: SdpSnapshots(),

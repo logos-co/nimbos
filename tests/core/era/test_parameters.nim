@@ -126,4 +126,56 @@ suite "core/era/parameters":
     p.mempool.retirementGraceInSeconds = 0
     check validate(p).error == ParameterError.ZeroMempoolTime
 
+  test "validate rejects F = P":
+    var p = validRecord
+    p.cryptarchia.emaSmoothingFactor = 10
+    check validate(p).error == ParameterError.EmaFactorNotBelowPrecision
+
+  test "validate rejects a reward cap at or below the floor or above p - 1":
+    var p = validRecord
+    # p shr 251 is 6, at or below the floor of 9.
+    p.cryptarchia.minimumDifficulty = 251
+    check validate(p).error == ParameterError.RewardCapOutOfRange
+    # A shift of 0 gives the cap p, above p - 1.
+    p.cryptarchia.minimumDifficulty = 0
+    check validate(p).error == ParameterError.RewardCapOutOfRange
+
+  test "validate rejects C · β_max = 0":
+    var p = validRecord
+    p.blend.messageFrequencyPerRound.num = 0
+    check validate(p).error == ParameterError.ZeroCoverTraffic
+    p = validRecord
+    p.blend.numBlendLayers = 0
+    check validate(p).error == ParameterError.ZeroCoverTraffic
+
+  test "validate rejects a damping numerator of 0":
+    var p = validRecord
+    p.cryptarchia.dampingNum = 0
+    check validate(p).error == ParameterError.InvalidBlendDamping
+
+  # Fails when the sum is `uint32`: 1 + (2^32 - 1) wraps to 0.
+  test "validate accepts a damping denominator of 4 and rejects 5":
+    var p = validRecord
+    p.cryptarchia.dampingDenOffset = 3
+    check validate(p).isOk
+    p.cryptarchia.dampingDenOffset = 4
+    check validate(p).error == ParameterError.InvalidBlendDamping
+    p.cryptarchia.dampingDenOffset = uint32.high
+    check validate(p).error == ParameterError.InvalidBlendDamping
+
+  test "validate accepts a base shift of 237 and rejects 0 and 238":
+    var p = validRecord
+    p.cryptarchia.baseDifficulty = 237
+    check validate(p).isOk
+    p.cryptarchia.baseDifficulty = 0
+    check validate(p).error == ParameterError.BlendBaseOutOfRange
+    p.cryptarchia.baseDifficulty = 238
+    check validate(p).error == ParameterError.BlendBaseOutOfRange
+
+  test "rewardTargetFloor is 1 without smoothing":
+    # max(1, ceil(0 / 10)) = 1.
+    var c: CryptarchiaParameters
+    c.emaSmoothingPrecision = 10
+    check c.rewardTargetFloor == 1'u64
+
 {.pop.}

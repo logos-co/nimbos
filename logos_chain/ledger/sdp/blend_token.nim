@@ -7,18 +7,18 @@
 
 ## Blend token evaluation: core quota, activity threshold and the Hamming
 ## lottery over blending tokens.
-## Spec: [Blend Protocol](https://github.com/logos-co/logos-lips/blob/a2a85cbe444e9727ae7f42b2f6d6f4c6bf8d63e9/docs/blockchain/raw/blend-protocol.md)
-## §Core Quota, §Activity Proof, §Activity Threshold; quota ceil-rounding,
-## threshold clamp and inclusive comparison per the pending 1.2.0 revision
-## (logos-lips#405).
+## Spec: [Blend Protocol v1.9.1](https://github.com/logos-co/logos-lips/blob/a35a3dca7bf1c7f134e3bbc8d2d057965c4bdb3d/docs/blockchain/raw/blend-protocol.md)
+## §Core Quota, §Activity Proof, §Activity Threshold.
 
 {.push raises: [], gcsafe.}
 
 import
-  std/math,
   stew/bitops2,
+  stint,
   ../../core/crypto/hashing,
   ../../core/mantle/blend_activity
+
+from ../../core/utils import Ratio, ceil_div
 
 export blend_activity
 
@@ -40,26 +40,23 @@ func bitLength(n: uint64): uint64 =
 
 func coreQuota*(
     roundsPerEpoch: uint64,
-    messageFrequencyPerRound: float64,
+    frequency: Ratio,
     numBlendLayers, membershipSize: uint64,
 ): Result[uint64, cstring] =
-  ## ``Q_C = ceil(C * beta_C / N)`` with ``C = E * F_C`` and ``R_C = 0``
-  ## (spec §Core Quota; ceil rounding per the pending 1.2.0 revision).
-  # IEEE mul, div and ceil round correctly, so this float chain is
-  # deterministic across platforms. The log2 steps below stay integer.
+  ## ``Q_C = ⌈E · F_C · β_max / N⌉``, with ``F_C`` the cover message
+  ## frequency `frequency` and ``β_max`` the `numBlendLayers`.
+  # https://github.com/logos-co/logos-lips/blob/a35a3dca7bf1c7f134e3bbc8d2d057965c4bdb3d/docs/blockchain/raw/blend-protocol.md#core-quota
+  # `R_C` is 0, because the era record rules make `replication_factor` 0.
+  # The numerator is below 2^160, so it needs 256 bits. `F_C.den` and `N`
+  # are at least 1.
   let
-    expectedEpochMessages =
-      float64(roundsPerEpoch) * messageFrequencyPerRound
-    quota = ceil(
-      expectedEpochMessages * float64(numBlendLayers) /
-      float64(membershipSize))
-  # Outside ``[0, 2^64)`` the uint64 conversion is undefined; NaN fails
-  # every ordered comparison, so the first test also rejects it.
-  if not (quota >= 0.0):
-    return err("core quota: not a number")
-  if quota >= 1.8446744073709552e19:
+    numerator =
+      u256(roundsPerEpoch) * u256(frequency.num) * u256(numBlendLayers)
+    denominator = u256(frequency.den) * u256(membershipSize)
+    quota = ceil_div(numerator, denominator)
+  if quota > u256(high(uint64)):
     return err("core quota: exceeds uint64")
-  ok(uint64(quota))
+  ok(quota.truncate(uint64))
 
 func tokenParams*(
     coreQuota, numProviders, sensitivity: uint64

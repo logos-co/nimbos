@@ -8,6 +8,11 @@
 ## Composite `LedgerState` (cryptarchia + mantle sub-states) and the
 ## chain-wide `Ledger[Id]` state-by-block-id map.
 
+# The spec links in this file are to Mantle 1.19.0 and the documents of the
+# same commit, the version that this code follows. Mantle 1.20.0 adds
+# `fork_digest` to `MantleTx`, and this code does not have it yet:
+# https://github.com/logos-co/nimbos/issues/317
+
 {.push raises: [], gcsafe.}
 
 import
@@ -17,6 +22,7 @@ import
     poq_verifier, epoch_state, fee_market, block_rewards, pow_state, zksig_verify,
   ],
   ./sdp/[registry, ops],
+  ../core/era/schedule,
   ../core/mantle/gas,
   ../core/types,
   ../utils/hash_trie_map
@@ -171,8 +177,9 @@ func advanceEpochAndMarket*(
     # Storage-market update runs once per crossed epoch: the first iteration
     # consumes the finished epoch's usage counter, later iterations (skipped
     # empty epochs) run with a zero counter, per the per-epoch timeframe.
-    for _ in prevEpoch ..< s.epochs.activeEpoch.epoch:
-      s.feeMarket = s.feeMarket.updateStorageMarket()
+    for ended in prevEpoch ..< s.epochs.activeEpoch.epoch:
+      s.feeMarket = s.feeMarket.updateStorageMarket(
+        cfg.eras.parametersOf(ended).storageMarket)
     s.cryptarchiaLedger.leader = ?s.cryptarchiaLedger.leader.addEpochVouchers()
     # Each crossing gives one refill, also when it skips epochs. Skipped
     # epochs have no blocks, so the refill belongs to the last epoch with
@@ -365,16 +372,19 @@ proc tryApplyTx*(
 
 func txExecutionGas*(
     tx: ValidSignedMantleTx,
+    gas: GasProfile,
 ): Result[Gas, LedgerError] =
+  ## The execution gas of `tx` under the gas profile `gas`.
   var total = Gas(0)
   for i in 0 ..< tx.tx.ops.len:
     let
       op = tx.tx.ops[i]
       proof = tx.opProofs[i]
       multiplier = ? opGasMultiplier(op, proof)
-      added = checkedAdd(total, execution_gas(op, multiplier)).valueOr:
+      opGas = execution_gas(op, multiplier, gas).valueOr:
         return err(GasOverflow)
-    total = added
+    total = checkedAdd(total, opGas).valueOr:
+      return err(GasOverflow)
   ok(total)
 
 func mandatory_fees*(
@@ -396,14 +406,16 @@ func mandatory_fees*(
 func mandatory_fees*(
     s: LedgerState,
     tx: ValidSignedMantleTx,
+    gas: GasProfile,
 ): Result[tuple[totalCost: GasCost, executionGas, storageGas: Gas], LedgerError] =
   let
-    execGas = ? txExecutionGas(tx)
+    execGas = ? txExecutionGas(tx, gas)
     txByteLen = byteLen(tx)
   s.mandatory_fees(execGas, txByteLen)
 
 func computeBlockRewards(
-    s: LedgerState, totalFeeCollected, totalFeeTip: GasCost, cfg: LedgerConfig,
+    s: LedgerState, totalFeeCollected, totalFeeTip: GasCost,
+    rewards: BlockRewardsParameters, cfg: LedgerConfig,
 ): Result[BlockRewardSplit, LedgerError] =
   # The pool takes a share of the collected fees. The rest is pooled for the
   # block rewards:
@@ -416,7 +428,8 @@ func computeBlockRewards(
     (blendReward, leaderShare) = block_reward(
       s.epochs.activeEpoch.totalStake,
       s.feeWindow.summedFees(s.blockNumber + 1, pooledFees),
-      pooledFees)
+      pooledFees,
+      rewards)
     leaderReward = leaderShare.checkedAdd(totalFeeTip).valueOr:
       return err(GasOverflow)
   if s.sdp.blendRewards.epochIncome.checkedAdd(blendReward).isNone or
@@ -431,25 +444,27 @@ func computeBlockRewards(
   ))
 
 func checkBlockRewards*(
-    s: LedgerState, totalFeeCollected, totalFeeTip: GasCost, cfg: LedgerConfig,
+    s: LedgerState, totalFeeCollected, totalFeeTip: GasCost,
+    rewards: BlockRewardsParameters, cfg: LedgerConfig,
 ): Result[void, LedgerError] =
-  discard ?s.computeBlockRewards(totalFeeCollected, totalFeeTip, cfg)
+  discard ?s.computeBlockRewards(totalFeeCollected, totalFeeTip, rewards, cfg)
   ok()
 
 func creditBlockRewards*(
     state: sink LedgerState, totalFeeCollected, totalFeeTip: GasCost,
-    cfg: LedgerConfig,
+    rewards: BlockRewardsParameters, cfg: LedgerConfig,
 ): Result[LedgerState, LedgerError] =
   ## Closes one block: diverts the PoW share of its fees, records the net
-  ## fee and credits the leader pool.
-  let rewards = ?state.computeBlockRewards(totalFeeCollected, totalFeeTip, cfg)
+  ## fee and credits the leader pool. `rewards` is of the era of the block.
+  let split = ?state.computeBlockRewards(
+    totalFeeCollected, totalFeeTip, rewards, cfg)
   var s = state
   s.blockNumber += 1
-  s.feeWindow.update(s.blockNumber, rewards.pooledFees)
-  s.sdp.blendRewards = ?s.sdp.blendRewards.addIncome(rewards.blendReward)
+  s.feeWindow.update(s.blockNumber, split.pooledFees)
+  s.sdp.blendRewards = ?s.sdp.blendRewards.addIncome(split.blendReward)
   s.cryptarchiaLedger.leader =
-    ?s.cryptarchiaLedger.leader.addPendingRewards(rewards.leaderReward)
-  s.pow = ?s.pow.addPendingRefill(rewards.powRefill)
+    ?s.cryptarchiaLedger.leader.addPendingRewards(split.leaderReward)
+  s.pow = ?s.pow.addPendingRefill(split.powRefill)
   ok(s)
 
 proc applyTxStep*(
@@ -477,7 +492,9 @@ proc applyTxStep*(
     return err(GasOverflow)
   totals.executionGas = totals.executionGas.checkedAdd(execGas).valueOr:
     return err(GasOverflow)
-  if totals.executionGas > MAX_EXECUTION_GAS_PER_BLOCK:
+  # `G_max` comes from the era of the slot of the block.
+  if totals.executionGas >
+      cfg.eras.parametersOfSlot(slot).executionMarket.maxGasPerBlock:
     return err(TooMuchExecutionGas)
   # Per-epoch usage counter driving the storage market (spec C_usage).
   s.feeMarket.storageGasConsumedInEpoch =
@@ -499,13 +516,19 @@ proc tryApplyTxns*(
   var
     s = state
     totals: BlockTxTotals
+  # The gas profile, the market and the rewards use the era of the slot of
+  # the block.
+  template record: EraParameters = cfg.eras.parametersOfSlot(slot)
   for tx in txs:
-    let (totalCost, execGas, storageGas) = ?s.mandatory_fees(tx)
+    let (totalCost, execGas, storageGas) =
+      ?s.mandatory_fees(tx, record.gasProfile)
     ?applyTxStep(
       s, tx, slot, cfg, totalCost, execGas, storageGas, totals,
       verifyPoq, verifyZk)
-  s = ?s.creditBlockRewards(totals.feeCollected, totals.feeTip, cfg)
-  s.feeMarket = s.feeMarket.updateExecutionMarket(totals.executionGas)
+  s = ?s.creditBlockRewards(
+    totals.feeCollected, totals.feeTip, record.blockRewards, cfg)
+  s.feeMarket = s.feeMarket.updateExecutionMarket(
+    totals.executionGas, record.executionMarket)
   # Per-epoch load counter driving the Blend difficulty retarget.
   s.epochs = s.epochs.recordBlockTxs(uint64(txs.len))
   # The block is not in the window while its own claims run. A claim cannot

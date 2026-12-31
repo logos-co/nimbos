@@ -7,6 +7,8 @@
 
 {.push raises: [], gcsafe.}
 
+import stint
+
 # Layer L0 — generic helpers usable from any layer.
 # Pure utilities only: no I/O, async, DB, or network.
 
@@ -16,6 +18,11 @@ template lenu64*(x: untyped): untyped =
 type Ratio* = object
   ## A fraction `num / den` of two `uint32`, not reduced.
   num*, den*: uint32
+
+func ceil_div*[bits: static int](
+    numerator, denominator: StUint[bits]): StUint[bits] =
+  ## Rounds the quotient up. The caller keeps the sum below `2^bits`.
+  (numerator + denominator - StUint[bits].one) div denominator
 
 # `std/unicode.validateUtf8` accepts overlong 3- and 4-byte forms, UTF-16
 # surrogates and code points above U+10FFFF, so it cannot gate wire data.

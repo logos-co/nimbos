@@ -200,6 +200,10 @@ func parametersOf*(s: EraSchedule, epoch: EpochNumber): lent EraParameters =
   ## The parameter record of the era of `epoch`.
   s.eras[s.era_of_epoch(epoch)].parameters
 
+func parametersOfSlot*(s: EraSchedule, slot: SlotNumber): lent EraParameters =
+  ## The parameter record of the era of `slot`.
+  s.eras[s.era_of_slot(slot)].parameters
+
 func epochSchedule*(s: EraSchedule, epoch: EpochNumber): EpochSchedule =
   ## The phase lengths of `epoch`, from the record of its era.
   s.eras[s.era_of_epoch(epoch)].epochSchedule
