@@ -45,7 +45,7 @@ type
 const
   BlendBits = 1536
   # With `j >= 1` the base is below 2^(bit length of p - 1).
-  BaseBits = 8 * sizeof(Bn254POrder) - Bn254POrder.leadingZeros - 1
+  BaseBits = UInt256.bits - Bn254POrder.leadingZeros - 1
   # `den` is T times the blocks of the epoch, two `uint64` values.
   DenBits = 2 * 8 * sizeof(uint64)
 
@@ -106,6 +106,8 @@ func integer_nth_root*(x: BlendInt, n: int): BlendInt =
   # The search starts from the bound of the spec pseudocode. `hi^n` is
   # above `x`, and it is below 2^(x.bitlen + n).
   doAssert n >= 1, "root degree must be positive"
+  if n == 1:
+    return x
   var
     lo = BlendInt.zero
     hi = BlendInt.one shl ((BlendBits - x.leadingZeros) div n + 1)
