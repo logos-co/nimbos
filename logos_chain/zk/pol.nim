@@ -54,6 +54,34 @@ type
     latestPath*: CircuitPath[TreeDepth]
     secretKey*: FieldElement
 
+func initPolWitnessInput*(
+    slotNumber: uint64,
+    epochNonce, lottery0, lottery1, agedRoot, latestRoot: FieldElement,
+    leaderPk1, leaderPk2: FieldElement,
+    noteValue: uint64,
+    noteTxHash: FieldElement,
+    noteOutputNumber: uint64,
+    agedPath, latestPath: MerklePath,
+    secretKey: FieldElement,
+): PolWitnessInput =
+  ## Build circuit-ready PoL witness input from raw Merkle paths.
+  PolWitnessInput(
+    slotNumber: slotNumber,
+    epochNonce: epochNonce,
+    lottery0: lottery0,
+    lottery1: lottery1,
+    agedRoot: agedRoot,
+    latestRoot: latestRoot,
+    leaderPk1: leaderPk1,
+    leaderPk2: leaderPk2,
+    noteValue: noteValue,
+    noteTxHash: noteTxHash,
+    noteOutputNumber: noteOutputNumber,
+    agedPath: toCircuitPath(agedPath),
+    latestPath: toCircuitPath(latestPath),
+    secretKey: secretKey,
+  )
+
 func toInputsJson*(input: PolWitnessInput): string =
   ## Witness-generator JSON with the circuit's input names.
   $(%*{

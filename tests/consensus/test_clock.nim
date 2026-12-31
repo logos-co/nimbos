@@ -12,6 +12,7 @@ import
   unittest2,
   ../../logos_chain/consensus/clock,
   ../../logos_chain/core/era/schedule,
+  ../core/era/era_test_records,
   ../ledger/test_helpers
 
 suite "consensus/clock":
@@ -32,6 +33,20 @@ suite "consensus/clock":
     check:
       eras.nonceSnapshot(2) == 160 # epoch 1 is in era 0: phases 3/3/4
       eras.nonceSnapshot(3) == 220 # epoch 2 is in era 1: phases 1/1/8
+
+  test "msUntilSlot aligns sub-second offsets and clamps past boundaries to zero":
+    var era1 = validRecord
+    era1.time.slotDurationInSeconds = 2
+    let eras = EraSchedule.init(
+      [(EpochNumber(0), validRecord), (EpochNumber(1), era1)],
+      default(BlockId), 1000).expect("valid schedule")
+    check:
+      eras.msUntilSlot(999_850, 0) == 150 # pre-genesis sub-second wait
+      eras.msUntilSlot(1_000_000, 0) == 0 # exact genesis boundary
+      eras.msUntilSlot(1_005_850, 6) == 150 # 850ms into slot 5 -> 150ms to slot 6
+      eras.msUntilSlot(1_005_999, 6) == 1 # sub-ms early wakeup -> 1ms remaining
+      eras.msUntilSlot(1_006_050, 6) == 0 # crossed into slot 6 -> no sleep
+      eras.msUntilSlot(7_001_500, 6001) == 500 # era 1 (2s slots from t=7000, slot 6000)
 
   test "snapshots at epoch 0 violate the precondition":
     expect AssertionDefect:

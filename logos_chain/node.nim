@@ -13,8 +13,9 @@ import
   bearssl/rand,
   metrics, metrics/chronos_httpserver,
   stew/byteutils,
-  ./chain/[block_processor, gossip_processor],
+  ./chain/[block_processor, block_proposer, gossip_processor],
   ./[conf, process_state, fork_choice_lifecycle],
+  ./consensus/clock,
   ./core/utils,
   ./deployment/deployment_settings,
   ./networking/network,
@@ -28,6 +29,7 @@ from libp2p/protocols/pubsub/gossipsub import
 
 from std/random import randomize
 from taskpools import Taskpool, new, shutdown
+from ./ledger/ledger as chainLedger import nil
 
 export
   chronos, presto, server, conf,
@@ -48,6 +50,8 @@ type
     taskpool*: Taskpool
     prover*: Prover
       ## nil where the native prover libraries do not link (Windows).
+    rng*: ref HmacDrbgContext
+    leaderKeys*: seq[LeaderKeyPair]
 
 proc init*(
     T: type LBNode,
@@ -90,6 +94,10 @@ proc init*(
   poq.loadAndInitVk(circuitsDir).isOkOr:
     fatal "PoQ verification key install failed",
       path = verificationKeyPath(circuitsDir, Circuit.Poq), err = $error
+    return Opt.none(LBNode)
+
+  let rawLeaderKeys = config.loadLeaderKeys().valueOr:
+    fatal "Failed to load leader keys", err = error
     return Opt.none(LBNode)
 
   let
@@ -179,12 +187,15 @@ proc init*(
     lifecycle: lifecycle,
     shutdownEvent: newAsyncEvent(),
     taskpool: taskpool,
-    prover: zkProver)
+    prover: zkProver,
+    rng: rng,
+    leaderKeys: toLeaderKeyPairs(rawLeaderKeys))
 
 when defined(windows):
   from winservice import reportServiceStatusSuccess
 
-proc onSlotStart(node: LBNode): Future[bool] {.async: (raises: [CancelledError]).} =
+proc onSlotStart(
+    node: LBNode, slot: SlotNumber): Future[void] {.async: (raises: [CancelledError]).} =
   when defined(windows):
     if node.config.runAsService:
       reportServiceStatusSuccess()
@@ -193,24 +204,50 @@ proc onSlotStart(node: LBNode): Future[bool] {.async: (raises: [CancelledError])
   # A node can start proposing blocks only after the Prolonged Bootstrap Period
   # is complete and the fork choice rule has transitioned to Online:
   if not node.lifecycle.canProposeBlocks:
-    trace "Skipping block proposal during bootstrap period"
-    return false
+    trace "Skipping block proposal during bootstrap period", slot
+    return
 
-  false
+  let
+    proposal = (await tryProposeBlock(
+      node.processor, node.prover, node.rng, node.leaderKeys, slot)).valueOr:
+        return
+    id = blockId(proposal.header)
+    admitted = admitProposal(proposal, node.processor.mempool).valueOr:
+      warn "Locally proposed block failed admission",
+        slot, blockId = byteutils.toHex(id), err = $error
+      return
+
+  (await node.processor.addProposalBlock(admitted, id)).isOkOr:
+    warn "Locally proposed block rejected by BlockProcessor",
+      slot, blockId = byteutils.toHex(id), err = $error
+    return
+
+  info "Proposed and applied block",
+    slot,
+    blockId = byteutils.toHex(id),
+    txCount = proposal.references.len,
+    voucherCm = byteutils.toHex(proposal.header.proofOfLeadership.leaderVoucher)
+
+  (await node.network.broadcast(node.eraNetwork.proposalTopic, proposal)).isOkOr:
+    warn "Failed to broadcast proposed block",
+      slot, blockId = byteutils.toHex(id), err = error
 
 proc runSlotLoop(node: LBNode): Future[void] {.async: (raises: [CancelledError]).} =
   info "Scheduling first slot action"
+  template eras: EraSchedule = chainLedger.config(node.processor.ledger).eras
+  var nextSlot: SlotNumber = 0
 
   while true:
-    # Start by waiting for the time when the slot starts. Sleeping relinquishes
-    # control to other tasks which may or may not finish within the allotted
-    # time, so below, we need to be wary that the ship might have sailed
-    # already.
-    await sleepAsync(chronos.seconds(1))
+    let
+      nowMs = nowWallclockMillis()
+      waitMs = eras.msUntilSlot(nowMs, nextSlot)
+    if waitMs > 0:
+      await sleepAsync(chronos.milliseconds(int64(waitMs)))
+      continue
 
-    let breakLoop = await onSlotStart(node)
-    if breakLoop:
-      break
+    let currentSlot = eras.slot_of_time(nowMs div 1000).get(0)
+    nextSlot = currentSlot + 1
+    await onSlotStart(node, currentSlot)
 
 proc onSecond(node: LBNode, time: Moment) =
   # Nim GC metrics (for the main thread)

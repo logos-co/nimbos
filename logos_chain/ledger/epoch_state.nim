@@ -14,24 +14,29 @@ import
   ./blend_difficulty,
   ./block_density,
   ./stake_inference,
-  ./types
+  ./types,
+  ./utxo_store
 
 from stew/byteutils import toBytes
 from ../core/era/schedule import
   epoch_of_slot, epochSchedule, nonceContributionPeriod, parametersOf
 from ../core/mantle/primitives import slotToFr
 
-export clock, types, hasher, block_density, blend_difficulty
+export clock, types, hasher, block_density, blend_difficulty, utxo_store
 
 type EpochState = object
   ## The spec's Epoch State `(C_LEAD, η, D)` plus cached lottery coefficients.
   epoch*: EpochNumber
   nonce*: FieldElement ## η — frozen at nonceSnapshot(epoch)
-  agedUtxoRoot*: FieldElement ## C_LEAD — frozen at stakeDistributionSnapshot(epoch)
+  agedUtxos*: UtxoStore ## C_LEAD — frozen at stakeDistributionSnapshot(epoch)
   totalStake*: uint64 ## D — inferred, density-adjusted
   lottery0*: FieldElement ## t₀ for `totalStake`
   lottery1*: FieldElement ## t₁ for `totalStake`
   powBlendDifficulty*: FieldElement ## d_blend — per-epoch Blend PoW threshold
+
+func agedUtxoRoot*(e: EpochState): FieldElement =
+  ## Merkle root of `e.agedUtxos` (`C_LEAD`).
+  e.agedUtxos.root
 
 let EpochNonceV1: FieldElement =
   # Nonce-chain domain separator, decoded once at module init; reading it
@@ -59,7 +64,7 @@ func withLottery(
 proc genesisEpochState*(
     epoch: EpochNumber,
     nonce: FieldElement,
-    root: FieldElement,
+    agedUtxos: UtxoStore,
     totalStake: uint64,
     f: Ratio,
 ): Result[EpochState, LedgerError] =
@@ -67,7 +72,7 @@ proc genesisEpochState*(
   # Epochs 0 and 1 carry the base Blend difficulty. No complete input
   # epoch exists for the retarget before epoch 2.
   EpochState(
-    epoch: epoch, nonce: nonce, agedUtxoRoot: root,
+    epoch: epoch, nonce: nonce, agedUtxos: agedUtxos,
     powBlendDifficulty: BlendDifficultyBaseFr
   ).withLottery(totalStake, f)
 
@@ -84,7 +89,7 @@ proc accumulateNonce*(
 func updateFromLedger*(
     state: EpochState,
     runningNonce: FieldElement,
-    latestRoot: FieldElement,
+    latestUtxos: UtxoStore,
     lastAppliedSlot: SlotNumber,
     eras: EraSchedule,
 ): EpochState =
@@ -94,7 +99,7 @@ func updateFromLedger*(
   if lastAppliedSlot < eras.nonceSnapshot(state.epoch):
     next.nonce = runningNonce
   if lastAppliedSlot < eras.stakeDistributionSnapshot(state.epoch):
-    next.agedUtxoRoot = latestRoot
+    next.agedUtxos = latestUtxos
   next
 
 type EpochTracker* = object
@@ -108,14 +113,15 @@ type EpochTracker* = object
   txDensity*: TxDensity ## per-epoch load feeding the Blend difficulty
 
 proc genesisEpochTracker*(
-    nonce, root: FieldElement,
+    nonce: FieldElement,
+    agedUtxos: UtxoStore,
     totalStake: uint64,
     cfg: LedgerConfig,
 ): Result[EpochTracker, LedgerError] =
   ## Chain-start bookkeeping: epoch-0 and epoch-1 states both seeded from
   ## the genesis values, density window over epoch 0's first two phases.
   let epoch0 = ?genesisEpochState(
-    0, nonce, root, totalStake,
+    0, nonce, agedUtxos, totalStake,
     cfg.eras.parametersOf(0).cryptarchia.slotActivationCoeff)
   var epoch1 = epoch0
   epoch1.epoch = 1
@@ -130,7 +136,7 @@ proc genesisEpochTracker*(
     blockDensity: BlockDensity.init(0, cfg.eras)))
 
 func rotate(
-    t: EpochTracker, newEpoch: EpochNumber, latestRoot: FieldElement,
+    t: EpochTracker, newEpoch: EpochNumber, latestUtxos: UtxoStore,
     cfg: LedgerConfig,
 ): Result[EpochTracker, LedgerError] =
   # Promote the buffered next-epoch state (or synthesize one from the
@@ -175,7 +181,7 @@ func rotate(
       if newEpoch == t.activeEpoch.epoch + 1:
         t.nextEpoch
       else:
-        EpochState(epoch: newEpoch, nonce: t.nonce, agedUtxoRoot: latestRoot)
+        EpochState(epoch: newEpoch, nonce: t.nonce, agedUtxos: latestUtxos)
   var next = t
   # This value is the nonce of epoch newEpoch - 1. After one epoch without
   # a block it is the nonce that `nextEpoch` froze. After more such epochs,
@@ -192,7 +198,7 @@ func rotate(
   next.activeEpoch = promoted.withLottery(stake, values)
   next.activeEpoch.powBlendDifficulty = promotedDifficulty
   next.nextEpoch = EpochState(
-    epoch: newEpoch + 1, nonce: t.nonce, agedUtxoRoot: latestRoot,
+    epoch: newEpoch + 1, nonce: t.nonce, agedUtxos: latestUtxos,
     powBlendDifficulty: seedDifficulty
   ).withLottery(stake, values)
   next.blockDensity = BlockDensity.init(newEpoch, cfg.eras)
@@ -200,7 +206,7 @@ func rotate(
   ok(next)
 
 func advanceEpochs*(
-    t: EpochTracker, slot: SlotNumber, latestRoot: FieldElement,
+    t: EpochTracker, slot: SlotNumber, latestUtxos: UtxoStore,
     cfg: LedgerConfig,
 ): Result[EpochTracker, LedgerError] =
   ## Header pre-verification: slot monotonicity, next-epoch chase, rotation.
@@ -209,14 +215,14 @@ func advanceEpochs*(
     return err(InvalidSlot)
   var next = t
   next.nextEpoch = t.nextEpoch.updateFromLedger(
-    t.nonce, latestRoot, t.lastAppliedSlot, cfg.eras)
+    t.nonce, latestUtxos, t.lastAppliedSlot, cfg.eras)
   let newEpoch = cfg.eras.epoch_of_slot(slot).valueOr:
     return err(InvalidSlot)
   # The tracker also keeps the state of epoch `newEpoch + 1`.
   if newEpoch == high(EpochNumber):
     return err(InvalidSlot)
   if newEpoch > t.activeEpoch.epoch:
-    next = ?next.rotate(newEpoch, latestRoot, cfg)
+    next = ?next.rotate(newEpoch, latestUtxos, cfg)
   doAssert next.activeEpoch.epoch == newEpoch, "rotation must land on the slot's epoch"
   ok(next)
 

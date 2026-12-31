@@ -10,6 +10,7 @@
 
 import
   unittest2,
+  ../../logos_chain/core/mantle/[primitives, utxo],
   ../../logos_chain/ledger/epoch_state,
   ./test_helpers
 
@@ -17,21 +18,33 @@ from ../../logos_chain/core/utils import Ratio
 
 const mainnetF = Ratio(num: 1, den: 30)
 
+func mkStore(tag: uint64): UtxoStore =
+  var opId: Hash32
+  opId[0] = byte(tag)
+  let u = Utxo(
+    opId: opId,
+    outputIndex: 0,
+    note: Note(value: tag, zkPublicKey: fe(tag)))
+  UtxoStore.init().insert(u.id, u).store
+
 suite "ledger/epoch_state":
   test "genesis ctor seeds nonce, root, stake and lottery":
-    let state = genesisEpochState(0, fe(7), fe(9), 1000, mainnetF).expect(
-      "supported f")
+    let
+      store = mkStore(9)
+      state = genesisEpochState(0, fe(7), store, 1000, mainnetF).expect(
+        "supported f")
     check:
       state.epoch == 0
       state.nonce == fe(7)
-      state.agedUtxoRoot == fe(9)
+      state.agedUtxoRoot == store.root
+      state.agedUtxos == store
       state.totalStake == 1000
       state.lottery0 != default(FieldElement)
       state.lottery1 != default(FieldElement)
 
   test "genesis ctor rejects an unsupported f":
     check genesisEpochState(
-      0, fe(7), fe(9), 1000, Ratio(num: 2, den: 30)).isErr
+      0, fe(7), mkStore(9), 1000, Ratio(num: 2, den: 30)).isErr
 
   test "nonce chain is deterministic and input-sensitive":
     let base = accumulateNonce(fe(1), fe(2), 5)
@@ -53,33 +66,39 @@ suite "ledger/epoch_state":
 
   test "chase-and-freeze against the nonce snapshot":
     # Epoch 2: nonce snapshot at slot 160, stake snapshot at slot 100.
-    var state = genesisEpochState(0, fe(1), fe(1), 1000, mainnetF).expect(
+    let
+      storeA = mkStore(1)
+      storeB = mkStore(22)
+    var state = genesisEpochState(0, fe(1), storeA, 1000, mainnetF).expect(
       "supported f")
     state.epoch = 2
     let
-      chasedEarly = state.updateFromLedger(fe(11), fe(22), 99, testLedgerConfig.eras)
-      chasedMid = state.updateFromLedger(fe(11), fe(22), 159, testLedgerConfig.eras)
-      frozen = state.updateFromLedger(fe(11), fe(22), 160, testLedgerConfig.eras)
+      chasedEarly = state.updateFromLedger(fe(11), storeB, 99, testLedgerConfig.eras)
+      chasedMid = state.updateFromLedger(fe(11), storeB, 159, testLedgerConfig.eras)
+      frozen = state.updateFromLedger(fe(11), storeB, 160, testLedgerConfig.eras)
     check:
       chasedEarly.nonce == fe(11) # before both snapshots: chase both
-      chasedEarly.agedUtxoRoot == fe(22)
+      chasedEarly.agedUtxoRoot == storeB.root
       chasedMid.nonce == fe(11) # stake frozen, nonce still chasing
-      chasedMid.agedUtxoRoot == fe(1)
+      chasedMid.agedUtxoRoot == storeA.root
       frozen.nonce == fe(1) # at/after the snapshot slot: both frozen
-      frozen.agedUtxoRoot == fe(1)
+      frozen.agedUtxoRoot == storeA.root
 
   test "epoch 1 aged root never chases (snapshot is slot 0)":
-    let state = genesisEpochState(1, fe(1), fe(9), 1000, mainnetF).expect(
-      "supported f")
-    let updated = state.updateFromLedger(
-      fe(11), fe(22), 5, testLedgerConfig.eras)
+    let
+      storeA = mkStore(9)
+      storeB = mkStore(22)
+      state = genesisEpochState(1, fe(1), storeA, 1000, mainnetF).expect(
+        "supported f")
+      updated = state.updateFromLedger(
+        fe(11), storeB, 5, testLedgerConfig.eras)
     check:
-      updated.agedUtxoRoot == fe(9) # genesis root stays
+      updated.agedUtxoRoot == storeA.root # genesis root stays
       updated.nonce == fe(11) # nonce chases until slot 60
 
   test "recordBlock rolls the entropy through accumulateNonce":
     let
-      t = genesisEpochTracker(fe(7), fe(9), 1000, testLedgerConfig).expect(
+      t = genesisEpochTracker(fe(7), mkStore(9), 1000, testLedgerConfig).expect(
         "supported f")
       next = t.recordBlock(5, fe(3), [])
     check:
@@ -88,18 +107,22 @@ suite "ledger/epoch_state":
       next.lastAppliedSlot == 5
 
   test "advanceEpochs rejects a non-advancing slot":
-    let t = genesisEpochTracker(fe(7), fe(9), 1000, testLedgerConfig).expect(
+    let
+      store = mkStore(9)
+      t = genesisEpochTracker(fe(7), store, 1000, testLedgerConfig).expect(
         "supported f").recordBlock(5, fe(3), [])
     check:
-      t.advanceEpochs(5, fe(9), testLedgerConfig).error == InvalidSlot
-      t.advanceEpochs(3, fe(9), testLedgerConfig).error == InvalidSlot
+      t.advanceEpochs(5, store, testLedgerConfig).error == InvalidSlot
+      t.advanceEpochs(3, store, testLedgerConfig).error == InvalidSlot
 
   # Fails when the check is missing: epoch `newEpoch + 1` then wraps to 0.
   test "advanceEpochs rejects a slot of the last epoch":
     # An epoch has 100 slots. Epoch 2^32 − 1 starts at slot 429_496_729_500.
-    let t = genesisEpochTracker(fe(7), fe(9), 1000, testLedgerConfig).expect(
-      "supported f")
-    check t.advanceEpochs(429_496_729_500'u64, fe(9), testLedgerConfig).error ==
+    let
+      store = mkStore(9)
+      t = genesisEpochTracker(fe(7), store, 1000, testLedgerConfig).expect(
+        "supported f")
+    check t.advanceEpochs(429_496_729_500'u64, store, testLedgerConfig).error ==
       InvalidSlot
 
   test "the previous nonce follows the rotation rule":
@@ -108,21 +131,22 @@ suite "ledger/epoch_state":
     # running nonce is n2. Thus the last two checks expect different nonces.
     let
       g = fe(7)
-      t1 = genesisEpochTracker(g, fe(9), 1000, testLedgerConfig).expect(
-        "supported f").advanceEpochs(10, fe(9), testLedgerConfig).expect(
+      store = mkStore(9)
+      t1 = genesisEpochTracker(g, store, 1000, testLedgerConfig).expect(
+        "supported f").advanceEpochs(10, store, testLedgerConfig).expect(
           "slot 10").recordBlock(10, fe(3), [])
       n1 = t1.nonce
-      t2 = t1.advanceEpochs(70, fe(9), testLedgerConfig).expect(
+      t2 = t1.advanceEpochs(70, store, testLedgerConfig).expect(
         "slot 70").recordBlock(70, fe(4), [])
       n2 = t2.nonce
     check:
       n1 != g
       n2 != n1
-      t2.advanceEpochs(105, fe(9), testLedgerConfig).expect(
+      t2.advanceEpochs(105, store, testLedgerConfig).expect(
         "epoch 1").previousNonce == g
-      t2.advanceEpochs(205, fe(9), testLedgerConfig).expect(
+      t2.advanceEpochs(205, store, testLedgerConfig).expect(
         "epoch 2").previousNonce == n1
-      t2.advanceEpochs(305, fe(9), testLedgerConfig).expect(
+      t2.advanceEpochs(305, store, testLedgerConfig).expect(
         "epoch 3").previousNonce == n2
 
   # Fails when the learning rate does not come from the era of the next
@@ -132,15 +156,16 @@ suite "ledger/epoch_state":
     # Epoch 0 has 6 blocks, so the estimate stays 1000. Epoch 1 has 3 blocks.
     # With the learning rate 1/2 of epoch 2 the estimate is
     # 1000 · (60 + 10 · 3) / 120 = 750. The rate 1 of era 0 gives 500.
+    let store = mkStore(9)
     var cfg = testLedgerConfig
     cfg.eras = twoEras()
-    var t = genesisEpochTracker(fe(7), fe(9), 1000, cfg).expect("supported f")
+    var t = genesisEpochTracker(fe(7), store, 1000, cfg).expect("supported f")
     for slot in [10'u64, 20, 30, 40, 50, 55, 110, 120, 130]:
-      t = t.advanceEpochs(slot, fe(9), cfg).expect("later slot").recordBlock(
+      t = t.advanceEpochs(slot, store, cfg).expect("later slot").recordBlock(
         slot, fe(3), [])
     check:
       t.activeEpoch.totalStake == 1000
-      t.advanceEpochs(200, fe(9), cfg).expect(
+      t.advanceEpochs(200, store, cfg).expect(
         "epoch 2").activeEpoch.totalStake == 750
 
 {.pop.}

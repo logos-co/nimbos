@@ -9,6 +9,8 @@
 
 import
   results, stint,
+  stew/endians2,
+  constantine/math/arithmetic,
   ./poseidon2/hasher
 
 from ../core/utils import Ratio
@@ -76,5 +78,75 @@ func lottery_constants*(
 func isSupportedLotteryF*(f: Ratio): bool =
   ## True when the table pins derived lottery constants for `f`.
   lottery_constants(f, 1).isOk
+
+const
+  # Domain tags from the PoL / Anonymous Leaders Reward specs and
+  # logos-blockchain-circuits (v0.5.7); verified against the circuit fixtures
+  # in tests/zk/test_pol_lottery.nim.
+  LeadV1DomainTag = "LEAD_V1"
+  NonceContribV1DomainTag = "NONCE_CONTRIB_V1"
+  RewardVoucherDomainTag = "REWARD_VOUCHER"
+
+func domainFr(tag: string): FieldElement =
+  frFromBytesLE(tag.toOpenArrayByte(0, tag.high)).get
+
+func u64ToFr(v: uint64): FieldElement =
+  frFromBytesLE(v.toBytesLE).get
+
+func lotteryThreshold(
+    noteValue: uint64, t0, t1: FieldElement,
+): FieldElement =
+  ## Quadratic lottery threshold ``v * (t0 + t1 * v)`` in BN254 Fr.
+  let v = u64ToFr(noteValue)
+  v * (t0 + t1 * v)
+
+func lotteryTicket(
+    epochNonce: FieldElement,
+    slot: uint64,
+    noteId: FieldElement,
+    secretKey: FieldElement,
+): FieldElement =
+  ## ``zkHASH(LEAD_V1 ‖ η ‖ slot ‖ note_id ‖ sk)``.
+  Poseidon2Hasher.digest([
+    domainFr(LeadV1DomainTag),
+    epochNonce,
+    u64ToFr(slot),
+    noteId,
+    secretKey,
+  ])
+
+func evalLottery*(
+    epochNonce: FieldElement,
+    slot: uint64,
+    noteId: FieldElement,
+    secretKey: FieldElement,
+    noteValue: uint64,
+    t0, t1: FieldElement,
+): bool =
+  ## Fast Nim-side PoL lottery check: ``ticket < v * (t0 + t1 * v)``.
+  let
+    ticket = lotteryTicket(epochNonce, slot, noteId, secretKey)
+    threshold = lotteryThreshold(noteValue, t0, t1)
+  bool(ticket.toBig() < threshold.toBig())
+
+func nonceContribution*(
+    slot: uint64,
+    noteId: FieldElement,
+    secretKey: FieldElement,
+): FieldElement =
+  ## ``zkHASH(NONCE_CONTRIB_V1 ‖ slot ‖ note_id ‖ sk)``.
+  Poseidon2Hasher.digest([
+    domainFr(NonceContribV1DomainTag),
+    u64ToFr(slot),
+    noteId,
+    secretKey,
+  ])
+
+func rewardVoucher*(voucher: FieldElement): FieldElement =
+  ## ``voucher_cm = zkCOMPRESS(REWARD_VOUCHER, voucher)``.
+  Poseidon2Hasher.compress(
+    domainFr(RewardVoucherDomainTag),
+    voucher,
+  )
 
 {.pop.}

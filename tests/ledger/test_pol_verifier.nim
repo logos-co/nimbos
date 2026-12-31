@@ -14,8 +14,12 @@ import
   stew/io2,
   libp2p/crypto/ed25519/ed25519,
   ../../logos_chain/core/types,
-  ../../logos_chain/ledger/pol_verifier,
+  ../../logos_chain/core/mantle/utxo,
+  ../../logos_chain/ledger/[pol_verifier, utxo_store],
+  ./test_helpers as ledger_test_helpers,
   ../zk/snarkjs_helpers
+
+from ../core/mantle/test_helpers import mkUtxo
 
 const
   testsDir = currentSourcePath.rsplit({os.DirSep, os.AltSep}, 1)[0]
@@ -144,5 +148,37 @@ suite "ledger/pol_verifier":
       badPol.entropyContribution[i] = 0xFF'u8
     let r = verifyLeaderProof(badPol, public)
     check r.isOk and not r.get
+
+  test "buildPolWitnessInput requires note in both agedUtxos and latestUtxos":
+    let
+      utxo = mkUtxo(value = 500)
+      other = mkUtxo(value = 100, pkSeed = 9)
+      aged = UtxoStore.init().insert(utxo.id, utxo).store
+      latest = UtxoStore.init().insert(utxo.id, utxo).store
+      empty = UtxoStore.init()
+      nonce = ledger_test_helpers.fe(7)
+      t0 = ledger_test_helpers.fe(11)
+      t1 = ledger_test_helpers.fe(13)
+      leaderKey = polProof.leaderKey
+      sk = ledger_test_helpers.fe(42)
+    check:
+      buildPolWitnessInput(
+        empty, latest, nonce, t0, t1, 12, utxo, sk, leaderKey).isNone
+      buildPolWitnessInput(
+        aged, empty, nonce, t0, t1, 12, utxo, sk, leaderKey).isNone
+      buildPolWitnessInput(
+        aged, latest, nonce, t0, t1, 12, other, sk, leaderKey).isNone
+    let w = buildPolWitnessInput(
+      aged, latest, nonce, t0, t1, 12, utxo, sk, leaderKey).get
+    check:
+      w.slotNumber == 12
+      w.epochNonce == nonce
+      w.lottery0 == t0
+      w.lottery1 == t1
+      w.agedRoot == aged.root
+      w.latestRoot == latest.root
+      w.noteValue == 500
+      w.noteOutputNumber == utxo.outputIndex
+      w.secretKey == sk
 
 {.pop.}

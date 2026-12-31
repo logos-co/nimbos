@@ -115,7 +115,7 @@ suite "ledger/blend_difficulty — epoch timing":
   let base = BlendDifficultyBaseFr
 
   proc genesisTracker(): EpochTracker =
-    genesisEpochTracker(fe(7), fe(9), 1000, testLedgerConfig).expect(
+    genesisEpochTracker(fe(7), UtxoStore.init(), 1000, testLedgerConfig).expect(
       "supported f")
 
   test "genesis seeds both epochs with the base value":
@@ -130,7 +130,7 @@ suite "ledger/blend_difficulty — epoch timing":
     t = t.recordBlockTxs(700)
     # Cross into epoch 1: epoch 1 keeps the base, epoch 2 is seeded from
     # epoch 0's closed load and epoch 1's value.
-    let advanced = t.advanceEpochs(105, fe(9), testLedgerConfig).expect(
+    let advanced = t.advanceEpochs(105, UtxoStore.init(), testLedgerConfig).expect(
       "advance to epoch 1")
     check:
       advanced.activeEpoch.epoch == 1
@@ -147,7 +147,7 @@ suite "ledger/blend_difficulty — epoch timing":
     t = t.recordBlockTxs(50)
     # Jump from epoch 0 straight into epoch 3: epochs 1 and 2 close empty.
     let
-      advanced = t.advanceEpochs(305, fe(9), testLedgerConfig).expect(
+      advanced = t.advanceEpochs(305, UtxoStore.init(), testLedgerConfig).expect(
         "advance to epoch 3")
       d2 = compute_epoch_blend_difficulty(EpochLoad(blocks: 1, txs: 50), base)
       d3 = compute_epoch_blend_difficulty(EpochLoad(), d2)

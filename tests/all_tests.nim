@@ -18,6 +18,7 @@ import
   ./networking/test_network_connection,
   ./networking/test_net_keys,
   ./test_api_handlers,
+  ./test_conf,
   ./test_deployment_settings,
   ./test_era_schedule_yaml,
   ./test_fork_choice_lifecycle,
@@ -89,7 +90,7 @@ import
   ./ledger/test_leader_claim,
   ./ledger/test_pow_state,
   ./ledger/test_pow_claim,
-  ./ledger/test_block_builder,
+  ./ledger/test_block_tx_builder,
   ./logos_chain/sync/test_framing,
   ./logos_chain/sync/test_types,
   ./logos_chain/sync/test_ibd,
@@ -113,7 +114,9 @@ when not defined(windows):
     ./zk/test_witness_gen,
     ./zk/test_rapidsnark,
     ./zk/test_prover,
-    ./zk/test_prover_interop
+    ./zk/test_prover_interop,
+    # Must stay after `test_prover` so `test_prover`'s 1-thread Taskpool check runs first.
+    ./chain/test_block_proposer
 
 summarizeLongTests("AllTests")
 
