@@ -48,11 +48,6 @@ func sentinelProof(): ProofOfLeadership =
   # verification — lets these tests drive the epoch pipeline without a VK.
   ProofOfLeadership()
 
-proc mkState(
-    utxos: openArray[Utxo], cfg = testLedgerConfig): LedgerState =
-  LedgerState.fromUtxos(
-    utxos, default(FieldElement), testSdpRegistry(), cfg).expect("seed")
-
 proc mkFixtureTransferTx(input: Utxo): ValidSignedMantleTx =
   ## The exact tx shape the committed zksign fixture proof was generated for
   ## (input pk mkRealZkPubKey(1), value 100; one output of value 100).

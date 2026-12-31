@@ -33,10 +33,6 @@ const
 # The zksign fixture proof signs for this key.
 let fixtureKey = mkRealZkPubKey(1)
 
-proc mkState(cfg: LedgerConfig = testLedgerConfig): LedgerState =
-  LedgerState.fromUtxos(
-    @[], genesisNonce, testSdpRegistry(), cfg).expect("seed")
-
 func anchorIds(
     publicKey: ZkPublicKey, nonce: FieldElement, target: UInt256,
     count: int, satisfying = true): seq[Hash32] =
@@ -148,7 +144,7 @@ suite "ledger/pow claim":
     # 50 * 1 div 100 = 0: no reward.
     var empty = testLedgerConfig
     empty.pow.genesisPool = 50
-    var s1 = mkState(empty).applyBlock(1, anchors[0], cfg = empty)
+    var s1 = mkState(cfg = empty).applyBlock(1, anchors[0], cfg = empty)
     let r1 = s1.tryApplyTx(
       claimTx(mkClaim(anchors[0], fixtureKey)), 0, 2, empty, acceptAllPoq, verifyZkSig)
     check:
@@ -157,7 +153,7 @@ suite "ledger/pow claim":
     # A rate of 0 switches the claims off.
     var off = testLedgerConfig
     off.pow.rateNum = 0
-    var s0 = mkState(off).applyBlock(1, anchors[0], cfg = off)
+    var s0 = mkState(cfg = off).applyBlock(1, anchors[0], cfg = off)
     let r0 = s0.tryApplyTx(
       claimTx(mkClaim(anchors[0], fixtureKey)), 0, 2, off, acceptAllPoq, verifyZkSig)
     check r0.error == PowRewardUnavailable
@@ -165,7 +161,7 @@ suite "ledger/pow claim":
     # covers one more reward exactly. The second claim empties the pool.
     var half = testLedgerConfig
     half.pow.rateNum = 50
-    var s2 = mkState(half).applyBlock(1, anchors[0], cfg = half)
+    var s2 = mkState(cfg = half).applyBlock(1, anchors[0], cfg = half)
       .applyBlock(2, anchors[1], cfg = half)
       .applyBlock(3, anchors[2], cfg = half)
     let
@@ -276,7 +272,7 @@ suite "ledger/pow claim":
     let
       cap = cfg.pow.rewardTargetCap
       anchors = anchorIds(fixtureKey, genesisNonce, cap, 2)
-    var s = mkState(cfg).applyBlock(1, anchors[0], cfg = cfg)
+    var s = mkState(cfg = cfg).applyBlock(1, anchors[0], cfg = cfg)
       .applyBlock(2, anchors[1], cfg = cfg)
     check s.pow.difficultyReward == cap
     s = s.applyBlock(3, mkId(0x03), [

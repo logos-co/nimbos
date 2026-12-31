@@ -21,7 +21,7 @@ import
   ../core/era/era_test_records
 
 from ../../logos_chain/core/crypto/types import Bn254POrder, ZkPublicKey
-from ../../logos_chain/ledger/ledger import fromGenesis, LedgerState
+from ../../logos_chain/ledger/ledger import fromGenesis, fromUtxos, LedgerState
 from ./sdp/test_helpers import testSdpRegistry
 from ../../logos_chain/core/types import blockId, createGenesisHeader
 from ../testutil import testValidGenesisTx
@@ -131,6 +131,12 @@ func twoOfTwo*(kp1, kp2: EdKeyPair, txHash: Hash32): ChannelMultiSigProof =
     signatures: @[sign(kp1.seckey, txHash), sign(kp2.seckey, txHash)],
     indexes: @[ChannelKeyIndex(0), ChannelKeyIndex(1)],
   )
+
+proc mkState*(
+    utxos: openArray[Utxo] = [], cfg = testLedgerConfig): LedgerState =
+  ## A state seeded with `utxos` under `cfg`, with a zero epoch nonce.
+  LedgerState.fromUtxos(
+    utxos, default(FieldElement), testSdpRegistry(), cfg).expect("seed")
 
 var defaultGenesisLedgerStateCache: LedgerState
 var hasDefaultGenesisLedgerStateCache = false

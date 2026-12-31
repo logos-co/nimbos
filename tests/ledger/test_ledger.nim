@@ -48,7 +48,8 @@ proc prepareUpdateWithHeader[Id](
     ?parent.tryApplyHeader(slot, proof, [], l.config, l.leaderProofVerifier)
   l.prepareUpdate(slot, default(Hash32), afterHeader, txs)
 
-from ./test_helpers import testBlockRewards, testGasProfile, testLedgerConfig
+from ./test_helpers import
+  mkState, testBlockRewards, testGasProfile, testLedgerConfig
 
 const
   testsDir = currentSourcePath.rsplit({os.DirSep, os.AltSep}, 1)[0]
@@ -64,13 +65,6 @@ proc mkProvider(seed: byte): ProviderId =
   var bytes: array[EdPublicKeySize, byte]
   bytes[0] = seed
   ProviderId(data: bytes)
-
-proc mkState(utxos: openArray[Utxo]): LedgerState =
-  ## Epoch-seeded genesis-style state under `testLedgerConfig` (zero nonce);
-  ## the bare, un-seeded constructor no longer exists.
-  LedgerState.fromUtxos(
-    utxos, default(FieldElement), testSdpRegistry(), testLedgerConfig
-  ).expect("seed")
 
 proc mkFixtureTransferTx(input: Utxo): ValidSignedMantleTx =
   ## The exact tx shape the committed zksign fixture proof was generated for.
