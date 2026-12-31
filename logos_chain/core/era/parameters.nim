@@ -224,6 +224,12 @@ func nonceContributionPeriod*(s: EpochSchedule): uint64 =
 func isProperFraction(r: Ratio): bool =
   r.num > 0 and r.num < r.den
 
+func gasTarget*(p: ExecutionMarketParameters): uint64 =
+  ## `G_target`: half of `G_max`, rounded down.
+  # `validate` makes `G_max` at least 2, so `G_target` is at least 1.
+  # https://github.com/logos-co/logos-lips/blob/a35a3dca7bf1c7f134e3bbc8d2d057965c4bdb3d/docs/blockchain/raw/execution-market.md#notation
+  p.maxGasPerBlock div 2
+
 func rewardTargetCap*(c: CryptarchiaParameters): UInt256 =
   ## `REWARD_TARGET_CAP`: the field modulus shifted right by `minimum_difficulty`.
   if c.minimumDifficulty >= 256:

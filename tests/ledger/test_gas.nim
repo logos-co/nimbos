@@ -27,7 +27,7 @@ const
   testStorage = testEraRecord().storageMarket
   specQ = testExecution.emaSmoothingFactor
   specPhi = testExecution.feeAdjustmentRate
-  specTarget = testExecution.maxGasPerBlock div 2
+  specTarget = testExecution.gasTarget
   specBeta = testStorage.emaSmoothingFactor
   specAlpha = testStorage.maxAdjustmentFactor
 

@@ -117,15 +117,12 @@ func updateExecutionMarket*(
     m: FeeMarket, blockExecutionGas: Gas, p: ExecutionMarketParameters
 ): FeeMarket =
   ## Applies the execution market step of one block under `p`.
-  # `G_target` is half of `G_max`, rounded down. `validate` makes `G_max` at
-  # least 2, so `G_target` is at least 1.
-  # https://github.com/logos-co/logos-lips/blob/a35a3dca7bf1c7f134e3bbc8d2d057965c4bdb3d/docs/blockchain/raw/execution-market.md#notation
-  let gTarget = p.maxGasPerBlock div 2
   var next = m
   next.averageExecutionGas = update_g_avg(
     m.averageExecutionGas, blockExecutionGas, p.emaSmoothingFactor)
   next.executionBaseFee = update_base_fee(
-    m.executionBaseFee, next.averageExecutionGas, p.feeAdjustmentRate, gTarget)
+    m.executionBaseFee, next.averageExecutionGas, p.feeAdjustmentRate,
+    p.gasTarget)
   next
 
 func updateStorageMarket*(m: FeeMarket, p: StorageMarketParameters): FeeMarket =
