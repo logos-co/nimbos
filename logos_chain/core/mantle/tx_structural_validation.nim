@@ -16,8 +16,6 @@ import
   results,
   ./tx_types
 
-from ./primitives import MaxOperationDataSize
-
 type
   StatelessLedgerError* {.pure.} = enum
     ## Stateless and monotonic terminal transaction errors.
@@ -52,8 +50,6 @@ func toStatelessLedgerError*(err: EncodingError): StatelessLedgerError =
     StatelessLedgerError.InvalidChannelConfig
   of EncodingError.OpsCountExceeded:
     StatelessLedgerError.TooManyOps
-  of EncodingError.MetadataLengthExceeded, EncodingError.InscriptionLengthExceeded:
-    StatelessLedgerError.OperationDataExceeded
   of EncodingError.ProofCountMismatch, EncodingError.ProofKindMismatch,
      EncodingError.MultiSigCountExceeded, EncodingError.MultiSigSignaturesMismatch,
      EncodingError.MultiSigIndicesNonIncreasing, EncodingError.LengthExceeded,
@@ -76,9 +72,11 @@ func assert_valid_output*(outputs: openArray[Note]): Result[void, StatelessLedge
     return err(StatelessLedgerError.ZeroValueNote)
   ok()
 
-func checkOperationData*(data: openArray[byte]): Result[void, StatelessLedgerError] =
-  ## An inscription or deposit metadata is at most MAX_OPERATION_DATA_SIZE bytes.
-  if data.len > MaxOperationDataSize:
+func checkOperationData*(
+    data: openArray[byte],
+    maxOperationDataSize: uint32): Result[void, StatelessLedgerError] =
+  ## An inscription or deposit metadata is at most `maxOperationDataSize` bytes.
+  if data.len > int(maxOperationDataSize):
     return err(StatelessLedgerError.OperationDataExceeded)
   ok()
 

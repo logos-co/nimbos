@@ -53,8 +53,26 @@ template byteLen*(t: ValidSignedMantleTx | ValidGenesisMantleTx): int =
 func hasHeavyZkProof*(tx: SignedMantleTx): bool {.inline.} =
   tx.opProofs.anyIt(it.kind == opfLeaderClaim)
 
+func checkOperationData*(
+    tx: MantleTx,
+    maxOperationDataSize: uint32): Result[void, StatelessLedgerError] =
+  ## Each inscription and each deposit metadata of `tx` is at most
+  ## `maxOperationDataSize` bytes.
+  for op in tx.ops:
+    case op.payload.kind
+    of ChannelDeposit:
+      ?checkOperationData(
+        op.payload.channelDeposit.metadata, maxOperationDataSize)
+    of ChannelInscribe:
+      ?checkOperationData(
+        op.payload.channelInscribe.inscription, maxOperationDataSize)
+    else:
+      discard
+  ok()
+
 proc validateMantleTxStateless*(
     htx: HashedSignedMantleTx,
+    maxOperationDataSize: uint32,
     verifyProof: ProofOfClaimVerifier = verifyProofOfClaim,
 ): Result[ValidSignedMantleTx, StatelessLedgerError] =
   ## Stateless transaction validation staged strictly by ascending cost:
@@ -98,7 +116,7 @@ proc validateMantleTxStateless*(
       # proof check. A deposit has no proof branch here, so an oversized
       # deposit would otherwise pass this function.
       template cd: untyped = op.payload.channelDeposit
-      ?checkOperationData(cd.metadata)
+      ?checkOperationData(cd.metadata, maxOperationDataSize)
       checkInputs(cd.inputs)
 
     of ChannelWithdraw:
@@ -118,7 +136,8 @@ proc validateMantleTxStateless*(
         return err(StatelessLedgerError.InvalidChannelConfig)
 
     of ChannelInscribe:
-      ?checkOperationData(op.payload.channelInscribe.inscription)
+      ?checkOperationData(
+        op.payload.channelInscribe.inscription, maxOperationDataSize)
       hasSigCrypto = true
 
     of SdpDeclare:

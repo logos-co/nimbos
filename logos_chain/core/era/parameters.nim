@@ -230,6 +230,12 @@ func gasTarget*(p: ExecutionMarketParameters): uint64 =
   # https://github.com/logos-co/logos-lips/blob/a35a3dca7bf1c7f134e3bbc8d2d057965c4bdb3d/docs/blockchain/raw/execution-market.md#notation
   p.maxGasPerBlock div 2
 
+func maxOperationDataSize*(c: CryptarchiaParameters): uint32 =
+  ## `MAX_OPERATION_DATA_SIZE`: ⌊7 · `max_transactions_size` / 8⌋ bytes.
+  # The product has 35 bits. Thus, the function calculates it in `uint64`.
+  # https://github.com/logos-co/logos-lips/blob/a35a3dca7bf1c7f134e3bbc8d2d057965c4bdb3d/docs/blockchain/raw/mantle-transaction-encoding.md#channel-operations
+  uint32(7 * uint64(c.maxTransactionsSize) div 8)
+
 func rewardTargetCap*(c: CryptarchiaParameters): UInt256 =
   ## `REWARD_TARGET_CAP`: the field modulus shifted right by `minimum_difficulty`.
   if c.minimumDifficulty >= 256:

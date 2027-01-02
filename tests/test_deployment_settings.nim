@@ -308,6 +308,55 @@ suite "deployment-settings":
     check "inactivity_period of BN must be at least 2" in
       validateDeploymentSettings(canonical.withRecord(record)).error
 
+  test "validateDeploymentSettings rejects an uncle window above ⌊0.6 k⌋":
+    # k is 30 in the canonical file, so the bound is 18 blocks.
+    var record = canonical.eras.parameters(0)
+    record.cryptarchia.uncleReferenceWindowInBlock = 18
+    check validateDeploymentSettings(canonical.withRecord(record)).isOk
+    record.cryptarchia.uncleReferenceWindowInBlock = 19
+    check "uncle_reference_window_in_block" in
+      validateDeploymentSettings(canonical.withRecord(record)).error
+
+  test "validateDeploymentSettings rejects a largest proposal above 65,535 bytes":
+    # A proposal is 364 + 361 · max_uncles + 16 · max_transactions bytes.
+    # 364 + 361 · 11 + 16 · 3825 = 65,535.
+    var record = canonical.eras.parameters(0)
+    record.cryptarchia.maxUncles = 11
+    record.cryptarchia.maxTransactions = 3825
+    check validateDeploymentSettings(canonical.withRecord(record)).isOk
+    record.cryptarchia.maxTransactions = 3826
+    check "must be at most 65535 bytes" in
+      validateDeploymentSettings(canonical.withRecord(record)).error
+
+  test "validateDeploymentSettings rejects a record that a reward claim does not fit":
+    # The claim transaction is 429 bytes: 1 for the operation count, 97 for
+    # the claim, 75 for the transfer and 128 for each of the two proofs.
+    var record = canonical.eras.parameters(0)
+    record.cryptarchia.maxTransactionsSize = 429
+    check validateDeploymentSettings(canonical.withRecord(record)).isOk
+    record.cryptarchia.maxTransactionsSize = 428
+    check "must fit max_transactions_size" in
+      validateDeploymentSettings(canonical.withRecord(record)).error
+    # With no uncle, a proposal is 364 + 16 · max_transactions bytes: 444
+    # bytes for 5 transactions and 428 bytes for 4.
+    record = canonical.eras.parameters(0)
+    record.cryptarchia.maxUncles = 0
+    record.cryptarchia.maxTransactions = 5
+    check validateDeploymentSettings(canonical.withRecord(record)).isOk
+    record.cryptarchia.maxTransactions = 4
+    check "must fit the largest block proposal" in
+      validateDeploymentSettings(canonical.withRecord(record)).error
+
+  test "validateDeploymentSettings rejects a largest block above a 16 MiB message":
+    # With 4 uncles, a block is 1808 bytes and its transactions. The message
+    # adds 1 byte. 1 + 1808 + 16,775,407 = 16,777,216 = 16 MiB.
+    var record = canonical.eras.parameters(0)
+    record.cryptarchia.maxTransactionsSize = 16_775_407
+    check validateDeploymentSettings(canonical.withRecord(record)).isOk
+    record.cryptarchia.maxTransactionsSize = 16_775_408
+    check "synchronization message" in
+      validateDeploymentSettings(canonical.withRecord(record)).error
+
   # The first two tests fail when `!include` is not resolved.
   test "an included record gives the same schedule as the inline record":
     withTempDir(folder, "test_deployment_include"):

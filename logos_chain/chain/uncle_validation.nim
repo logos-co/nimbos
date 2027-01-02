@@ -14,7 +14,8 @@ import
   ../consensus/consensus_state,
   ../ledger/ledger
 
-from ../core/types import BlockId, MaxUncles, blockId, verify_signature, asSeq
+from ../core/types import
+  BlockId, MaxEncodedUncles, blockId, verify_signature, asSeq
 from ./block_validation import AdmittedBlock, header, uncleHeaders
 
 type UncleError* {.pure.} = enum
@@ -39,7 +40,9 @@ proc validateUncles*(
   if uncles.len == 0:
     return ok()
   let slot = blk.header.slot
-  var uncleIds: array[MaxUncles, BlockId]
+  # The arrays have a place for each uncle that the encoding can hold.
+  # Admission keeps the count at or below `max_uncles` of the era.
+  var uncleIds: array[MaxEncodedUncles, BlockId]
   for i in 0 ..< uncles.len:
     if uncles[i].header.slot >= slot:
       return err(NotStrictlyOlder)
@@ -52,7 +55,7 @@ proc validateUncles*(
   # window.
   let windowStart = uncleWindowStart(slot, ledger.config)
   var
-    parentSlots: array[MaxUncles, Opt[SlotNumber]]
+    parentSlots: array[MaxEncodedUncles, Opt[SlotNumber]]
     current = blk.header.parentBlock
   while true:
     # Fork pruning never removes a canonical ancestor, so a missing header

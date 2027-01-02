@@ -9,6 +9,7 @@
 {.used.}
 
 import
+  std/sequtils,
   chronos/unittest2/asynctests,
   libp2p/switch,
   ../../../logos_chain/networking/network,
@@ -80,7 +81,8 @@ suite "sync/initial_block_download (download blocks)":
       blk = decodeSyncBlock(genesisWire).get
     check blockId(blk.header) == blockId(genesis.header)
 
-  test "decodeSyncBlock bounds the uncle count":
+  test "decodeSyncBlock bounds the uncle count by the encoding":
+    # The limit of the era applies later, in `admitBlock`.
     let
       genesis = testGenesisBlock()
       uncle = SignedHeader(header: genesis.header, signature: DefaultEd25519Signature)
@@ -90,8 +92,8 @@ suite "sync/initial_block_download (download blocks)":
               uncleHeaders: UncleHeaders(uncles), txs: BlockTxs(@[])),
         cryptarchiaSyncBincodeConfig)
     check:
-      decodeSyncBlock(wire(@[uncle, uncle, uncle, uncle])).isOk
-      decodeSyncBlock(wire(@[uncle, uncle, uncle, uncle, uncle])).isErr
+      decodeSyncBlock(wire(newSeqWith(MaxEncodedUncles, uncle))).isOk
+      decodeSyncBlock(wire(newSeqWith(MaxEncodedUncles + 1, uncle))).isErr
 
   test "cappedDownloadPathBlockIds returns target block when path is one hop":
     let

@@ -136,27 +136,16 @@ suite "core/proposal codec":
       decoded(wire.toOpenArray(0, HeaderSize + 100)).isNone
       decoded(wire.toOpenArray(0, HeaderSize - 1)).isNone
 
-  test "counts at the bound decode, counts above it are rejected":
-    # Guard: an off-by-one on either bound. Each rejected input is complete
-    # for its count, so only the bound can reject it.
+  test "the largest counts that the count fields hold decode":
+    # Guard: a decoder bound below the width of a count field. The limits of
+    # the era are not rules of the codec: `admitProposal` applies them.
+    # 297 + 1 + 255 · 361 + 2 + 65,535 · 16 + 64 = 1,140,979 bytes.
     let
-      largest = sized(MaxUncles, MaxBlockTxs)
+      largest = sized(255, 65_535)
       largestWire = wireOf(largest)
     check:
-      largestWire.len == 18_192
+      largestWire.len == 1_140_979
       decoded(largestWire) == Opt.some(largest)
       wireOf(sized(0, 0)).len == 364
-
-    var tooManyUncles = wireOf(sized(MaxUncles, 0))
-    tooManyUncles[HeaderSize] = uint8(MaxUncles + 1)
-    tooManyUncles.insert(encodeSignedHeader(fixtureUncle(0x66'u8)), HeaderSize + 1)
-
-    var tooManyReferences = wireOf(sized(0, MaxBlockTxs))
-    tooManyReferences[HeaderSize + 1] = 0x01'u8 # 1025 = 0x0401, little-endian
-    tooManyReferences[HeaderSize + 2] = 0x04'u8
-    tooManyReferences.insert(fixtureReference(0x01'u8), HeaderSize + 3)
-    check:
-      decoded(tooManyUncles).isNone
-      decoded(tooManyReferences).isNone
 
 {.pop.}

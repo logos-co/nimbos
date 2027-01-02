@@ -200,7 +200,8 @@ suite "chain/epoch wiring (devnet deployment settings)":
       dummyTx = validSignedTxWithOps(1, 1)
       txHash = dummyTx.hash
     check:
-      chain.mempool.add(dummyTx, SlotNumber(0)) == true
+      chain.mempool.add(
+        dummyTx, SlotNumber(0), chain.wallclock()) == true
       txHash in chain.mempool
 
     # 2. Ingest block b1 containing dummyTx
@@ -246,6 +247,30 @@ suite "chain/epoch wiring (devnet deployment settings)":
       refs.len == 1
       refs[0] == txHash
 
+  test "tryApplyBlock retires a pending transaction whose age reaches the TTL":
+    var chain = initZeroFeeChain(ds)
+    let
+      tx = validSignedTxWithOps(1, 1)
+      txHash = tx.hash
+      admittedAt = chain.wallclock()
+      ttl = chain.eras.parametersInForce(admittedAt).mempool.transactionTtlInSeconds
+      gid = blockId(chain.genesisBlock.header)
+      b1 = childBlock(chain.genesisBlock.header, gid, SlotNumber(1), [])
+      b2 = childBlock(b1.header, blockId(b1.header), SlotNumber(2), [])
+    check chain.mempool.add(tx, SlotNumber(0), admittedAt)
+
+    chain.wallclock = proc(): WallclockSeconds = admittedAt + ttl - 1
+    check:
+      chain.tryApplyBlock(b1).isOk
+      txHash in chain.mempool.txs
+
+    chain.wallclock = proc(): WallclockSeconds = admittedAt + ttl
+    check:
+      chain.tryApplyBlock(b2).isOk
+      txHash notin chain.mempool.txs
+      # A retired transaction stays resolvable for the grace period.
+      chain.mempool.get(txHash).isOk
+
   test "multi-fork reorg correctly handles multiple competing branches":
     var chain = initZeroFeeChain(ds)
 
@@ -260,9 +285,9 @@ suite "chain/epoch wiring (devnet deployment settings)":
       nowSlot = chain.currentWallclockSlot()
 
     check:
-      chain.mempool.add(tx1, nowSlot)
-      chain.mempool.add(tx2, nowSlot)
-      chain.mempool.add(tx3, nowSlot)
+      chain.mempool.add(tx1, nowSlot, chain.wallclock())
+      chain.mempool.add(tx2, nowSlot, chain.wallclock())
+      chain.mempool.add(tx3, nowSlot, chain.wallclock())
 
     # Branch A: Genesis -> A1 (contains tx1) -> A2 (contains tx2) (height 2)
     let
@@ -360,7 +385,8 @@ suite "chain/epoch wiring (devnet deployment settings)":
     let
       gid = blockId(chain.genesisBlock.header)
       tx = validSignedTxWithOps(1, 101)
-    check chain.mempool.add(tx, SlotNumber(0))
+    check chain.mempool.add(
+      tx, SlotNumber(0), chain.wallclock())
 
     let tipState = chain.ledger.state(gid).get()
     check tipState.epochs.activeEpoch.epoch == 0

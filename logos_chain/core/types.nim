@@ -6,7 +6,7 @@
 # at your option, this file may not be copied, modified, or distributed except according to those terms.
 
 ## Bedrock block types aligned with Nomos block construction / validation / execution.
-## Spec: [Block Construction, Validation and Execution v1.3.0](https://github.com/logos-co/logos-lips/blob/663ae35d59d834784dd086cc5f14ec35e8dbecf5/docs/blockchain/raw/bedrock-v1.1-block-construction.md)
+## Spec: [Block Construction, Validation and Execution v1.3.0](https://github.com/logos-co/logos-lips/blob/4deef612ce1ae1776167daf8779d4abae953201b/docs/blockchain/raw/bedrock-v1.1-block-construction.md)
 
 {.push raises: [], gcsafe.}
 
@@ -19,6 +19,8 @@ import
   ./crypto/hashing,
   ./mantle/[tx_types, tx_hashing, tx_validation]
 
+from ./era/parameters import CryptarchiaParameters
+
 export
   hashing,
   tx_types,
@@ -28,7 +30,12 @@ export
 export tx_validation except StatelessLedgerError
 
 const
-  MaxUncles* = 4
+  # The largest counts that the encoding can hold: the uncle count is 1 byte
+  # and the reference count is 2 bytes. They are not protocol limits. The
+  # limits are `max_uncles` and `max_transactions` of the era record, and
+  # validation applies them.
+  MaxEncodedUncles* = 255
+  MaxEncodedBlockTxs* = 65_535
   HeaderSize* = 297
   SignedHeaderSize* = HeaderSize + EdSignatureSize
   # Widths in bytes of the list counts, Block Construction 1.3.0 "Canonical
@@ -64,9 +71,9 @@ type
     header*: Header
     signature*: Ed25519Signature
 
-  UncleHeaders* = BoundedSeq[SignedHeader, MaxUncles]
-  BlockTxs* = BoundedSeq[HashedSignedMantleTx, MaxBlockTxs]
-  References* = BoundedSeq[TxReference, MaxBlockTxs]
+  UncleHeaders* = BoundedSeq[SignedHeader, MaxEncodedUncles]
+  BlockTxs* = BoundedSeq[HashedSignedMantleTx, MaxEncodedBlockTxs]
+  References* = BoundedSeq[TxReference, MaxEncodedBlockTxs]
 
   Block* = object
     header*: Header
@@ -91,7 +98,6 @@ type
 const
   ExpectedBedrockVersion* = 1'u8
   GenesisBedrockVersion* = 1'u8
-  MaxBlockSize* = 2_097_152
   DefaultHash32 = default(Hash32)
   DefaultBlockId* = default(BlockId)
 
@@ -142,6 +148,26 @@ func encodeSignedHeader*(signed: SignedHeader): array[SignedHeaderSize, byte] =
     encodeEd25519Signature(signed.signature))
   res
 
+func sizeWithoutTransactions(c: CryptarchiaParameters): uint64 =
+  # The header, the two counts, `max_uncles` uncle headers and the signature.
+  # The named sizes are those of the encoding that this code has. Thus, a
+  # change of the header changes the result.
+  HeaderSize + UncleCountWidth + uint64(c.maxUncles) * SignedHeaderSize +
+    ReferenceCountWidth + EdSignatureSize
+
+func maxProposalSize*(c: CryptarchiaParameters): uint64 =
+  ## The size in bytes of the largest proposal of an era with the limits `c`.
+  # The largest result is below 2^33.
+  sizeWithoutTransactions(c) +
+    uint64(c.maxTransactions) * ReferencePrefixLength
+
+func maxBlockSize*(c: CryptarchiaParameters): uint64 =
+  ## The size in bytes of the largest block of an era with the limits `c`.
+  # A block holds the transactions in the place of the references. The spec
+  # at this version gives the fields of a block and no byte encoding. This
+  # release uses the count widths of the proposal.
+  sizeWithoutTransactions(c) + uint64(c.maxTransactionsSize)
+
 func withCountWidth(config: BincodeConfig, width: int): BincodeConfig =
   # Keeps only the size limit of `config`.
   BincodeConfig(byteOrder: LittleEndian, intSize: width, sizeLimit: config.sizeLimit)
@@ -150,8 +176,8 @@ proc encode*(
     stream: OutputStreamHandle, value: Proposal, config: BincodeConfig = standard()
 ) {.raises: [BincodeError, IOError].} =
   ## Canonical proposal encoding; the caller bounds both lists.
-  doAssert value.uncleHeaders.len <= MaxUncles and
-    value.references.len <= MaxBlockTxs
+  doAssert value.uncleHeaders.len <= MaxEncodedUncles and
+    value.references.len <= MaxEncodedBlockTxs
   # The spec fixes the byte order and the count widths. `SignedHeader` and
   # `TxReference` hold no list, so a count width does not change their bytes.
   let fixed = config.withCountWidth(FixedIntWidth)
@@ -166,18 +192,18 @@ func decodeAt*(
     config: BincodeConfig = standard(),
     start: int = 0,
 ): (Proposal, int) {.raises: [BincodeError].} =
-  ## Canonical proposal decoding; both counts are checked before any
-  ## allocation that depends on them.
+  ## Canonical proposal decoding. `admitProposal` applies the count limits of
+  ## the era.
   let
     fixed = config.withCountWidth(FixedIntWidth)
     (header, headerLen) = decodeAt(data, typedesc[Header], fixed, start)
     unclesStart = start + headerLen
     (uncles, unclesLen) = decodeBoundedSeqAt(
-      data, typedesc[SignedHeader], MaxUncles,
+      data, typedesc[SignedHeader], MaxEncodedUncles,
       config.withCountWidth(UncleCountWidth), unclesStart)
     referencesStart = unclesStart + unclesLen
     (references, referencesLen) = decodeBoundedSeqAt(
-      data, typedesc[TxReference], MaxBlockTxs,
+      data, typedesc[TxReference], MaxEncodedBlockTxs,
       config.withCountWidth(ReferenceCountWidth), referencesStart)
     signatureStart = referencesStart + referencesLen
     (signature, signatureLen) = decodeAt(
@@ -196,8 +222,9 @@ func merkle_root*(hashes: openArray[Hash32]): Hash32 =
   ## Spec: [Cryptarchia Protocol v1.2.4, Block Header Validation](https://github.com/logos-co/logos-lips/blob/4deef612ce1ae1776167daf8779d4abae953201b/docs/blockchain/raw/cryptarchia-v1-protocol.md#block-header-validation)
   # Leaves pad with zero hashes to the next power of two, not with a copy of
   # the last leaf; the empty list is the zero hash (step 4).
-  doAssert hashes.len <= MaxBlockTxs,
-    "hash set exceeds MaxBlockTxs (" & $MaxBlockTxs & "): " & $hashes.len
+  doAssert hashes.len <= MaxEncodedBlockTxs,
+    "hash count exceeds MaxEncodedBlockTxs (" & $MaxEncodedBlockTxs & "): " &
+      $hashes.len
 
   if hashes.len == 0:
     return DefaultHash32
@@ -223,8 +250,9 @@ func body_root*(uncles: openArray[SignedHeader], txRoot: Hash32): Hash32 =
   # Every input path bounds the count first (`validateBlockStructure`,
   # `initHeader`, `initProposal`, the `BoundedSeq` decoder). A longer list
   # here is a programming error, not input.
-  doAssert uncles.len <= MaxUncles,
-    "uncle count exceeds MaxUncles (" & $MaxUncles & "): " & $uncles.len
+  doAssert uncles.len <= MaxEncodedUncles,
+    "uncle count exceeds MaxEncodedUncles (" & $MaxEncodedUncles & "): " &
+      $uncles.len
   var preimage = newSeqOfCap[byte](
     1 + uncles.len * SignedHeaderSize + sizeof(Hash32))
   preimage.add(uint8(uncles.len))
@@ -288,10 +316,12 @@ func initHeader*(
     proofOfLeadership: ProofOfLeadership,
 ): Header =
   ## Canonical constructor over transaction hashes; used for proposal construction.
-  doAssert uncleHeaders.len <= MaxUncles,
-    "uncle count exceeds MaxUncles (" & $MaxUncles & "): " & $uncleHeaders.len
-  doAssert txHashes.len <= MaxBlockTxs,
-    "block tx count exceeds MaxBlockTxs (" & $MaxBlockTxs & "): " & $txHashes.len
+  doAssert uncleHeaders.len <= MaxEncodedUncles,
+    "uncle count exceeds MaxEncodedUncles (" & $MaxEncodedUncles & "): " &
+      $uncleHeaders.len
+  doAssert txHashes.len <= MaxEncodedBlockTxs,
+    "block tx count exceeds MaxEncodedBlockTxs (" & $MaxEncodedBlockTxs &
+      "): " & $txHashes.len
   Header(
     bedrockVersion: bedrockVersion,
     parentBlock: parentBlock,
@@ -309,10 +339,12 @@ func initHeader*[T: AnyHashedSignedMantleTx](
     proofOfLeadership: ProofOfLeadership,
 ): Header =
   ## Canonical constructor over verified transactions.
-  doAssert uncleHeaders.len <= MaxUncles,
-    "uncle count exceeds MaxUncles (" & $MaxUncles & "): " & $uncleHeaders.len
-  doAssert txs.len <= MaxBlockTxs,
-    "block tx count exceeds MaxBlockTxs (" & $MaxBlockTxs & "): " & $txs.len
+  doAssert uncleHeaders.len <= MaxEncodedUncles,
+    "uncle count exceeds MaxEncodedUncles (" & $MaxEncodedUncles & "): " &
+      $uncleHeaders.len
+  doAssert txs.len <= MaxEncodedBlockTxs,
+    "block tx count exceeds MaxEncodedBlockTxs (" & $MaxEncodedBlockTxs &
+      "): " & $txs.len
   Header(
     bedrockVersion: bedrockVersion,
     parentBlock: parentBlock,
@@ -344,10 +376,12 @@ func initProposal*(
     signature: Ed25519Signature,
 ): Proposal =
   ## Canonical constructor; bounds the uncle count.
-  doAssert uncleHeaders.len <= MaxUncles,
-    "uncle count exceeds MaxUncles (" & $MaxUncles & "): " & $uncleHeaders.len
-  doAssert references.len <= MaxBlockTxs,
-    "reference count exceeds MaxBlockTxs (" & $MaxBlockTxs & "): " & $references.len
+  doAssert uncleHeaders.len <= MaxEncodedUncles,
+    "uncle count exceeds MaxEncodedUncles (" & $MaxEncodedUncles & "): " &
+      $uncleHeaders.len
+  doAssert references.len <= MaxEncodedBlockTxs,
+    "reference count exceeds MaxEncodedBlockTxs (" & $MaxEncodedBlockTxs &
+      "): " & $references.len
   Proposal(
     header: header, uncleHeaders: UncleHeaders(@uncleHeaders),
     references: References(@references), signature: signature)

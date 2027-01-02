@@ -84,10 +84,18 @@ type
   IBDFailure* = object of CatchableError
 
 const
+  # The frame limit is a constant, so it cannot read the era record. It uses
+  # the limits of era 0. A record with larger limits loads, but its largest
+  # blocks do not sync. The limit will come from the record:
+  # https://github.com/logos-co/nimbos/issues/312
+  SyncMaxTransactionsSize = 2_097_152
+  SyncMaxUncles = 4
+  SyncMaxTransactions = 1024
+
   MaxSyncBlockWireSize = uint64(
-    MaxBlockSize + (1 + MaxUncles) * SignedHeaderSize +
-    (2 + MaxBlockTxs) * sizeof(uint64))
-    ## Largest sync-wire block: a signed header, ``MaxUncles`` uncles, and the
+    SyncMaxTransactionsSize + (1 + SyncMaxUncles) * SignedHeaderSize +
+    (2 + SyncMaxTransactions) * sizeof(uint64))
+    ## Largest sync-wire block: a signed header, ``SyncMaxUncles`` uncles, and the
     ## transactions, plus the uncle count, the tx count, and a u64 prefix per tx.
 
   MaxSyncRequestWireSize* = uint64(

@@ -18,6 +18,8 @@ import
   ../../logos_chain/chain/block_processor,
   ../../logos_chain/chain/gossip_processor
 
+from ../ledger/test_helpers import testErasWith
+
 template addBlock(
     bp: BlockProcessor, blk: Block
 ): BlockApplyFuture =
@@ -27,7 +29,7 @@ template addProposalBlock(
     bp: BlockProcessor, proposal: Proposal
 ): BlockApplyFuture =
   bp.addProposalBlock(
-    admitProposal(proposal, bp.mempool).expect("proposal admits"),
+    admitProposal(proposal, bp.mempool, bp.eras).expect("proposal admits"),
     blockId(proposal.header))
 
 proc initZeroFeeTestChain(genesis: ValidBlock): Chain =
@@ -341,22 +343,35 @@ suite "chain/block_processor":
         id = blockId(p.header)
       check:
         (await bp.addBlock(b1)).isOk
-        bp.mempool.add(tx, SlotNumber(0))
-      let admittedBlk = admitProposal(p, bp.mempool).expect("proposal admits")
-      bp.mempool.remove(tx.hash, moveToGrace = false)
+        bp.mempool.addAt(tx, SlotNumber(0))
+      let admittedBlk = admitProposal(p, bp.mempool, bp.eras).expect("proposal admits")
+      bp.mempool.remove(tx.hash)
       check:
         (await bp.addProposalBlock(admittedBlk, id)).isOk
         bp.consensus.canonicalTip.id == id
 
-  asyncTest "processProposal rejects a body over MaxBlockSize":
-    withProcessor(chain):
+  asyncTest "processProposal rejects a body above max_transactions_size":
+    let eras = testErasWith:
+      record.cryptarchia.maxTransactionsSize = 4096
+    withProcessor(initTestChain(genesisBlk, eras = eras)):
       let
-        tx = createValidTxForTest(mkSizedTx(MaxBlockSize + 1))
+        tx = createValidTxForTest(mkSizedTx(4097))
         p = childProposal(genesisBlk.header, gid, SlotNumber(1), [tx])
       check:
-        bp.mempool.add(tx, SlotNumber(0))
+        bp.mempool.addAt(tx, SlotNumber(0))
         bp.processProposal(p, getRandomPeerId()) == ValidationResult.Reject
         bp.checkDeduplication(blockId(p.header), p.signature).isOk
+
+  asyncTest "processTx rejects a transaction above max_transactions_size":
+    # Fails without the size check: the larger transaction passes each other
+    # step of the admission.
+    let eras = testErasWith:
+      record.cryptarchia.maxTransactionsSize = 4096
+    withProcessor(initTestChain(genesisBlk, eras = eras)):
+      let peer = getRandomPeerId()
+      check:
+        bp.processTx(mkSizedTx(4097), peer) == ValidationResult.Reject
+        bp.processTx(mkSizedTx(4096), peer) == ValidationResult.Accept
 
   asyncTest "processProposal rejects a zero parent above slot 0":
     # Guard: the header rules run before the topology check, which gives an
@@ -418,7 +433,7 @@ suite "chain/block_processor":
       # 3. Buffer admitted copy of b2 in orphanPool before b1 finishes processing
       let
         status = checkTopology(b2.header, bp.consensus, bp.ledger).get()
-        admittedB2 = admitBlock(b2).get()
+        admittedB2 = admitBlock(b2, bp.eras).get()
       check:
         status == TopologyStatus.Orphan
         chain.orphanPool.addOrphan(admittedB2)
@@ -448,7 +463,7 @@ suite "chain/block_processor":
 
       let
         status = checkTopology(b2.header, bp.consensus, bp.ledger).get()
-        admittedB2 = admitBlock(b2).get()
+        admittedB2 = admitBlock(b2, bp.eras).get()
       check:
         status == TopologyStatus.Orphan
         chain.orphanPool.addOrphan(admittedB2)
@@ -470,7 +485,7 @@ suite "chain/block_processor":
         peer = getRandomPeerId()
         sm = minimalValidSignedTx()
 
-      check bp.mempool.add(sm, SlotNumber(0))
+      check bp.mempool.addAt(sm, SlotNumber(0))
       var pBad = p
       pBad.references = References(@[txReference(sm.hash)])
 
@@ -575,7 +590,7 @@ suite "chain/block_processor":
 
       bp.orphanPool.reject(id1)
       check:
-        bp.orphanPool.addOrphan(admitBlock(b3).get())
+        bp.orphanPool.addOrphan(admitBlock(b3, bp.eras).get())
         bp.orphanPool.len == 1
         bp.processProposal(p2, peer) == ValidationResult.Ignore
         bp.orphanPool.len == 0

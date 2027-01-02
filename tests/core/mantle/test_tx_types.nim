@@ -13,7 +13,10 @@ import
   bincode,
   ../../testutil,
   ../../../logos_chain/core/crypto/types,
-  ../../../logos_chain/core/mantle/[tx_types, tx_validation]
+  ../../../logos_chain/core/mantle/[tx_types, tx_validation],
+  ../era/era_test_records
+
+from ../../../logos_chain/core/era/parameters import maxOperationDataSize
 
 suite "core/mantle/tx_types":
   test "bincodeDecodeHashedSignedMantleTx roundtrips empty tx":
@@ -49,12 +52,13 @@ suite "core/mantle/tx_types":
       back.opProofs.len == signed.opProofs.len
       back.opProofs[0].kind == signed.opProofs[0].kind
 
-  test "signed inscribe tx at MaxOperationDataSize round-trips and matches byteLen":
+  test "signed inscribe tx at the operation data limit of era 0 round-trips and matches byteLen":
     let
       signed = SignedMantleTx(
         tx: MantleTx(ops: @[createChannelInscribeOp(ChannelInscribePayload(
           channelId: default(ChannelId),
-          inscription: newSeq[byte](MaxOperationDataSize),
+          inscription: newSeq[byte](
+            int(validRecord.cryptarchia.maxOperationDataSize)),
           parent: default(Parent),
           signer: default(Signer),
         ))]),

@@ -86,11 +86,11 @@ suite "chain/uncle_validation":
     let a = carrier(s.blocks[2], 4, [signedHeader(u)])
     check s.verdict(a).isOk
 
-  test "accepts MaxUncles uncles":
+  test "accepts 4 uncles, the max_uncles of the test record":
     let s = scene()
     let
       b1 = s.blocks[0]
-      uncles = (1 .. MaxUncles).mapIt(
+      uncles = (1 .. 4).mapIt(
         signedHeader(forkBlock(b1.header, 2, tag = byte(it))))
       a = carrier(s.blocks[2], 4, uncles)
     check s.verdict(a).isOk

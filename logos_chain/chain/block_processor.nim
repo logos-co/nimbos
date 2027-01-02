@@ -89,6 +89,9 @@ func ledger*(bp: BlockProcessor): lent Ledger[BlockId] =
 func mempool*(bp: BlockProcessor): Mempool =
   bp.chain.mempool
 
+func eras*(bp: BlockProcessor): lent EraSchedule =
+  bp.chain.eras
+
 proc currentWallclockSlot*(bp: BlockProcessor): SlotNumber =
   bp.chain.currentWallclockSlot()
 

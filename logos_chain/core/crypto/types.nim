@@ -66,8 +66,6 @@ type
 
   EncodingError* {.pure.} = enum
     LengthExceeded
-    MetadataLengthExceeded
-    InscriptionLengthExceeded
     LocatorLengthExceeded
     InputsCountExceeded
     OutputsCountExceeded
