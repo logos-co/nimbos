@@ -168,36 +168,36 @@ suite "core/block bincode (cryptarchia sync)":
     except BincodeError:
       fail getCurrentExceptionMsg()
 
-  test "decode rejects more than MaxUncles uncles":
+  test "decode rejects more uncles than the 1-byte count of a proposal holds":
     let
       uncle = SignedHeader(
         header: sampleHeader([]), signature: DefaultEd25519Signature)
-      tooMany = UncleHeaders(newSeqWith(MaxUncles + 1, uncle))
-      atLimit = UncleHeaders(newSeqWith(MaxUncles, uncle))
+      tooMany = UncleHeaders(newSeqWith(256, uncle))
+      atLimit = UncleHeaders(newSeqWith(255, uncle))
       h = sampleHeader([])
     var wireBlock: seq[byte]
     try:
       # Not `initBlock`: the constructor asserts the bound.
       check decode(
         encode(Block(header: h, uncleHeaders: atLimit), cfg), Block, cfg
-      ).uncleHeaders.len == MaxUncles
+      ).uncleHeaders.len == 255
       wireBlock = encode(Block(header: h, uncleHeaders: tooMany), cfg)
     except BincodeError:
       fail getCurrentExceptionMsg()
     expect BincodeError:
       discard decode(wireBlock, Block, cfg)
 
-  test "decode rejects more than MaxBlockTxs transactions":
+  test "decode rejects more transactions than the 2-byte count of a proposal holds":
     let
       sm = minimalHashedSignedTx()
       h = sampleHeader([])
     var atLimit, tooMany: seq[byte]
     try:
       atLimit = encode(
-        Block(header: h, txs: BlockTxs(newSeqWith(MaxBlockTxs, sm))), cfg)
+        Block(header: h, txs: BlockTxs(newSeqWith(65_535, sm))), cfg)
       tooMany = encode(
-        Block(header: h, txs: BlockTxs(newSeqWith(MaxBlockTxs + 1, sm))), cfg)
-      check decode(atLimit, Block, cfg).txs.len == MaxBlockTxs
+        Block(header: h, txs: BlockTxs(newSeqWith(65_536, sm))), cfg)
+      check decode(atLimit, Block, cfg).txs.len == 65_535
     except BincodeError:
       fail getCurrentExceptionMsg()
     expect BincodeError:

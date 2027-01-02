@@ -13,6 +13,7 @@
 import
   std/[algorithm, sets],
   ../consensus/consensus_state,
+  ../core/era/schedule,
   ../core/types,
   ../ledger/ledger,
   ./block_store
@@ -105,7 +106,7 @@ func selectUncles*(
     parentBlock: BlockId,
     currentSlot: SlotNumber,
 ): seq[SignedHeader] =
-  ## Selects up to `MaxUncles` valid fork headers for a block at `currentSlot`
+  ## Selects up to `max_uncles` valid fork headers for a block at `currentSlot`
   ## extending `parentBlock`, ordered by `(sl_parent(U), sl_U, block_id(U))`.
   ## Spec: [Cryptarchia Protocol v1.2.5, Uncle Selection](https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/cryptarchia-v1-protocol.md#uncle-selection)
   var
@@ -119,9 +120,12 @@ func selectUncles*(
 
   candidates.sort(cmpUncleCandidate)
 
-  var selected = newSeqOfCap[SignedHeader](min(candidates.len, MaxUncles))
+  # `max_uncles` is that of the era of the slot of the new block.
+  let maxUncles = int(
+    ledger.config.eras.parametersOfSlot(currentSlot).cryptarchia.maxUncles)
+  var selected = newSeqOfCap[SignedHeader](min(candidates.len, maxUncles))
   for cand in candidates:
-    if selected.len == MaxUncles:
+    if selected.len == maxUncles:
       break
     if occupied.containsOrIncl(cand.uncleSlot):
       continue

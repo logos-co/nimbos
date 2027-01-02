@@ -19,9 +19,15 @@ import
     operations, proofs, primitives, tx_hashing, tx_types, tx_validation, poc_verifier, utxo
   ],
   ../../../logos_chain/zk/poc,
+  ../era/era_test_records,
   ./test_helpers
 
 from libp2p/crypto/rng import newBearSslRng
+from ../../../logos_chain/core/era/parameters import
+  CryptarchiaParameters, maxOperationDataSize
+
+# `MAX_OPERATION_DATA_SIZE` of the era-0 record.
+const OperationDataLimit = validRecord.cryptarchia.maxOperationDataSize
 
 let
   testKp = block:
@@ -35,34 +41,37 @@ let
 
 suite "core/mantle/tx_validation — stateless invariants":
   test "Transfer: rejects empty inputs":
-    let tx = mkTransferTx([], [mkNote(100, 1)])
-    let r = validateMantleTxStateless(tx)
+    let
+      tx = mkTransferTx([], [mkNote(100, 1)])
+      r = validateMantleTxStateless(tx, OperationDataLimit)
     check r.error == StatelessLedgerError.EmptyInputs
 
   test "Transfer: rejects duplicate inputs (DoubleSpend)":
-    let u = mkUtxo(100, 1)
-    let tx = mkTransferTx([u.id, u.id], [mkNote(200, 2)])
-    let r = validateMantleTxStateless(tx)
+    let
+      u = mkUtxo(100, 1)
+      tx = mkTransferTx([u.id, u.id], [mkNote(200, 2)])
+      r = validateMantleTxStateless(tx, OperationDataLimit)
     check r.error == StatelessLedgerError.DoubleSpend
 
   test "Transfer: rejects zero-value output note (ZeroValueNote)":
-    let u = mkUtxo(100, 1)
-    let tx = mkTransferTx([u.id], [mkNote(0, 2)])
-    let r = validateMantleTxStateless(tx)
+    let
+      u = mkUtxo(100, 1)
+      tx = mkTransferTx([u.id], [mkNote(0, 2)])
+      r = validateMantleTxStateless(tx, OperationDataLimit)
     check r.error == StatelessLedgerError.ZeroValueNote
 
   test "Transfer: accepts valid transfer":
     let u1 = mkUtxo(100, 1, opIdSeed = 1)
     let u2 = mkUtxo(100, 2, opIdSeed = 2)
     let tx = mkTransferTx([u1.id, u2.id], [mkNote(200, 3)])
-    check validateMantleTxStateless(tx).isOk
+    check validateMantleTxStateless(tx, OperationDataLimit).isOk
 
   test "ChannelDeposit: rejects empty inputs":
     let op = createChannelDepositOp(ChannelDepositPayload(
       channel: mkChannelId(1),
       inputs: Inputs(noteIds: @[]),
     ))
-    let r = validateMantleTxStateless(unhashedTx(op))
+    let r = validateMantleTxStateless(unhashedTx(op), OperationDataLimit)
     check r.error == StatelessLedgerError.EmptyInputs
 
   test "ChannelDeposit: rejects duplicate inputs":
@@ -71,7 +80,7 @@ suite "core/mantle/tx_validation — stateless invariants":
       channel: mkChannelId(1),
       inputs: Inputs(noteIds: @[u.id, u.id]),
     ))
-    let r = validateMantleTxStateless(unhashedTx(op))
+    let r = validateMantleTxStateless(unhashedTx(op), OperationDataLimit)
     check r.error == StatelessLedgerError.DoubleSpend
 
   test "ChannelWithdraw: rejects empty inputs":
@@ -79,7 +88,7 @@ suite "core/mantle/tx_validation — stateless invariants":
       channel: mkChannelId(1),
       inputs: Inputs(noteIds: @[]),
     ))
-    let r = validateMantleTxStateless(unhashedTx(op))
+    let r = validateMantleTxStateless(unhashedTx(op), OperationDataLimit)
     check r.error == StatelessLedgerError.EmptyInputs
 
   test "ChannelWithdraw: rejects duplicate inputs":
@@ -88,7 +97,7 @@ suite "core/mantle/tx_validation — stateless invariants":
       channel: mkChannelId(1),
       inputs: Inputs(noteIds: @[u.id, u.id]),
     ))
-    let r = validateMantleTxStateless(unhashedTx(op))
+    let r = validateMantleTxStateless(unhashedTx(op), OperationDataLimit)
     check r.error == StatelessLedgerError.DoubleSpend
 
   test "ChannelTransfer: rejects empty inputs":
@@ -97,7 +106,7 @@ suite "core/mantle/tx_validation — stateless invariants":
       inputs: Inputs(noteIds: @[]),
       outputs: Outputs(notes: @[mkNote(100, 1)]),
     ))
-    let r = validateMantleTxStateless(unhashedTx(op))
+    let r = validateMantleTxStateless(unhashedTx(op), OperationDataLimit)
     check r.error == StatelessLedgerError.EmptyInputs
 
   test "ChannelTransfer: rejects duplicate inputs":
@@ -107,7 +116,7 @@ suite "core/mantle/tx_validation — stateless invariants":
       inputs: Inputs(noteIds: @[u.id, u.id]),
       outputs: Outputs(notes: @[mkNote(200, 2)]),
     ))
-    let r = validateMantleTxStateless(unhashedTx(op))
+    let r = validateMantleTxStateless(unhashedTx(op), OperationDataLimit)
     check r.error == StatelessLedgerError.DoubleSpend
 
   test "ChannelTransfer: rejects zero-value output note":
@@ -117,7 +126,7 @@ suite "core/mantle/tx_validation — stateless invariants":
       inputs: Inputs(noteIds: @[u.id]),
       outputs: Outputs(notes: @[mkNote(0, 2)]),
     ))
-    let r = validateMantleTxStateless(unhashedTx(op))
+    let r = validateMantleTxStateless(unhashedTx(op), OperationDataLimit)
     check r.error == StatelessLedgerError.ZeroValueNote
 
   test "ChannelConfig: rejects empty keys":
@@ -127,7 +136,7 @@ suite "core/mantle/tx_validation — stateless invariants":
       configurationThreshold: 1,
       transferThreshold: 1,
     ))
-    let r = validateMantleTxStateless(unhashedTx(op))
+    let r = validateMantleTxStateless(unhashedTx(op), OperationDataLimit)
     check r.error == StatelessLedgerError.InvalidChannelConfig
 
   test "ChannelConfig: rejects zero configurationThreshold":
@@ -137,7 +146,7 @@ suite "core/mantle/tx_validation — stateless invariants":
       configurationThreshold: 0,
       transferThreshold: 1,
     ))
-    let r = validateMantleTxStateless(unhashedTx(op))
+    let r = validateMantleTxStateless(unhashedTx(op), OperationDataLimit)
     check r.error == StatelessLedgerError.InvalidChannelConfig
 
   test "ChannelConfig: rejects configurationThreshold > keys.len":
@@ -147,7 +156,7 @@ suite "core/mantle/tx_validation — stateless invariants":
       configurationThreshold: 2,
       transferThreshold: 1,
     ))
-    let r = validateMantleTxStateless(unhashedTx(op))
+    let r = validateMantleTxStateless(unhashedTx(op), OperationDataLimit)
     check r.error == StatelessLedgerError.InvalidChannelConfig
 
   test "ChannelConfig: rejects zero transferThreshold":
@@ -157,7 +166,7 @@ suite "core/mantle/tx_validation — stateless invariants":
       configurationThreshold: 1,
       transferThreshold: 0,
     ))
-    let r = validateMantleTxStateless(unhashedTx(op))
+    let r = validateMantleTxStateless(unhashedTx(op), OperationDataLimit)
     check r.error == StatelessLedgerError.InvalidChannelConfig
 
   test "SdpDeclare: rejects empty locators":
@@ -168,7 +177,7 @@ suite "core/mantle/tx_validation — stateless invariants":
       zkId: mkZkPubKey(1),
       serviceNoteId: mkUtxo(100, 1).id,
     ))
-    let r = validateMantleTxStateless(unhashedTx(op))
+    let r = validateMantleTxStateless(unhashedTx(op), OperationDataLimit)
     check r.error == StatelessLedgerError.EmptyLocators
 
   test "SdpDeclare: rejects too many locators (> MaxSdpLocators)":
@@ -183,7 +192,7 @@ suite "core/mantle/tx_validation — stateless invariants":
       zkId: mkZkPubKey(1),
       serviceNoteId: mkUtxo(100, 1).id,
     ))
-    let r = validateMantleTxStateless(unhashedTx(op))
+    let r = validateMantleTxStateless(unhashedTx(op), OperationDataLimit)
     check r.error == StatelessLedgerError.TooManyLocators
 
   test "SdpDeclare: rejects invalid multiaddress locators":
@@ -197,7 +206,7 @@ suite "core/mantle/tx_validation — stateless invariants":
       zkId: mkZkPubKey(1),
       serviceNoteId: mkUtxo(100, 1).id,
     ))
-    let r = validateMantleTxStateless(unhashedTx(op))
+    let r = validateMantleTxStateless(unhashedTx(op), OperationDataLimit)
     check r.error == StatelessLedgerError.InvalidLocator
 
   test "SdpDeclare: verifies Ed25519 provider signature":
@@ -219,7 +228,7 @@ suite "core/mantle/tx_validation — stateless invariants":
         declarationProof: ZkAndEd25519SigsProof(ed25519Sig: sig, zkSig: default(ZkSigProof)),
       )],
     )
-    check validateMantleTxStateless(mkHashedSignedTx(validTx, txHash)).isOk
+    check validateMantleTxStateless(mkHashedSignedTx(validTx, txHash), OperationDataLimit).isOk
 
     # Tampered signature rejects
     let badSig = sign(otherKp.seckey, txHash)
@@ -230,7 +239,7 @@ suite "core/mantle/tx_validation — stateless invariants":
         declarationProof: ZkAndEd25519SigsProof(ed25519Sig: badSig, zkSig: default(ZkSigProof)),
       )],
     )
-    let r = validateMantleTxStateless(mkHashedSignedTx(badTx, txHash))
+    let r = validateMantleTxStateless(mkHashedSignedTx(badTx, txHash), OperationDataLimit)
     check r.error == StatelessLedgerError.InvalidProof
 
     # The validation rejects a forgery under a small-order provider key.
@@ -251,7 +260,7 @@ suite "core/mantle/tx_validation — stateless invariants":
         )],
       )
     check validateMantleTxStateless(
-      mkHashedSignedTx(forgedTx, mantleTxHash(forgedBody).get)).error ==
+      mkHashedSignedTx(forgedTx, mantleTxHash(forgedBody).get), OperationDataLimit).error ==
         StatelessLedgerError.InvalidProof
 
   test "ChannelInscribe: verifies Ed25519 signer signature":
@@ -268,13 +277,13 @@ suite "core/mantle/tx_validation — stateless invariants":
       tx: body,
       opProofs: @[OpProof(kind: opfChannelInscribe, ed25519SigProof: sig)],
     )
-    check validateMantleTxStateless(mkHashedSignedTx(validTx, txHash)).isOk
+    check validateMantleTxStateless(mkHashedSignedTx(validTx, txHash), OperationDataLimit).isOk
 
     let badTx = SignedMantleTx(
       tx: body,
       opProofs: @[OpProof(kind: opfChannelInscribe, ed25519SigProof: sign(otherKp.seckey, txHash))],
     )
-    let r = validateMantleTxStateless(mkHashedSignedTx(badTx, txHash))
+    let r = validateMantleTxStateless(mkHashedSignedTx(badTx, txHash), OperationDataLimit)
     check r.error == StatelessLedgerError.InvalidProof
 
     # The validation rejects a forgery under a small-order signer key.
@@ -291,7 +300,7 @@ suite "core/mantle/tx_validation — stateless invariants":
           kind: opfChannelInscribe, ed25519SigProof: SmallOrderForgery.signature)],
       )
     check validateMantleTxStateless(
-      mkHashedSignedTx(forgedTx, mantleTxHash(forgedBody).get)).error ==
+      mkHashedSignedTx(forgedTx, mantleTxHash(forgedBody).get), OperationDataLimit).error ==
         StatelessLedgerError.InvalidProof
 
   test "Structural: rejects ops / opProofs length mismatch":
@@ -304,7 +313,7 @@ suite "core/mantle/tx_validation — stateless invariants":
       tx: MantleTx(ops: @[op]),
       opProofs: @[],
     )
-    let r = validateMantleTxStateless(unhashed(tx))
+    let r = validateMantleTxStateless(unhashed(tx), OperationDataLimit)
     check r.error == StatelessLedgerError.InvalidProof
 
   test "Structural: rejects mismatched proof kind":
@@ -317,7 +326,7 @@ suite "core/mantle/tx_validation — stateless invariants":
       tx: MantleTx(ops: @[op]),
       opProofs: @[OpProof(kind: opfChannelInscribe, ed25519SigProof: default(Ed25519Signature))],
     )
-    let r = validateMantleTxStateless(unhashed(tx))
+    let r = validateMantleTxStateless(unhashed(tx), OperationDataLimit)
     check r.error == StatelessLedgerError.InvalidProof
 
   test "Structural: rejects unsupported opcode":
@@ -331,7 +340,7 @@ suite "core/mantle/tx_validation — stateless invariants":
       tx: MantleTx(ops: @[op]),
       opProofs: @[OpProof(kind: opfTransfer, transferProof: default(ZkSigProof))],
     )
-    let r = validateMantleTxStateless(unhashed(tx))
+    let r = validateMantleTxStateless(unhashed(tx), OperationDataLimit)
     check r.error == StatelessLedgerError.UnsupportedOp
 
   test "Structural: rejects opcode / payload kind mismatch":
@@ -345,7 +354,7 @@ suite "core/mantle/tx_validation — stateless invariants":
       tx: MantleTx(ops: @[op]),
       opProofs: @[OpProof(kind: opfChannelDeposit, channelDepositProof: default(ZkSigProof))],
     )
-    let r = validateMantleTxStateless(unhashed(tx))
+    let r = validateMantleTxStateless(unhashed(tx), OperationDataLimit)
     check r.error == StatelessLedgerError.UnsupportedOp
 
   test "LeaderClaim: verifies PoC Groth16 proof with verifier hook":
@@ -369,8 +378,8 @@ suite "core/mantle/tx_validation — stateless invariants":
     ): Result[bool, PocLoadError] =
       ok(false)
 
-    check validateMantleTxStateless(htx, verifyProof = mockAccept).isOk
-    let r = validateMantleTxStateless(htx, verifyProof = mockReject)
+    check validateMantleTxStateless(htx, OperationDataLimit, verifyProof = mockAccept).isOk
+    let r = validateMantleTxStateless(htx, OperationDataLimit, verifyProof = mockReject)
     check r.error == StatelessLedgerError.InvalidProof
 
   test "LeaderClaim: uninitialised verifier returns VerifierNotInitialised":
@@ -389,10 +398,10 @@ suite "core/mantle/tx_validation — stateless invariants":
       proof: ProofOfClaimProof, public: ProofOfClaimPublic
     ): Result[bool, PocLoadError] =
       err(PocLoadError.VkNotLoaded)
-    let r1 = validateMantleTxStateless(htx, verifyProof = mockUninitialised)
+    let r1 = validateMantleTxStateless(htx, OperationDataLimit, verifyProof = mockUninitialised)
     check r1.error == StatelessLedgerError.VerifierNotInitialised
 
-    let r2 = validateMantleTxStateless(htx, verifyProof = nil)
+    let r2 = validateMantleTxStateless(htx, OperationDataLimit, verifyProof = nil)
     check r2.error == StatelessLedgerError.VerifierNotInitialised
 
   test "Multi-op transaction: accepts multiple valid operations":
@@ -418,7 +427,7 @@ suite "core/mantle/tx_validation — stateless invariants":
         OpProof(kind: opfChannelInscribe, ed25519SigProof: sig2),
       ],
     )
-    check validateMantleTxStateless(mkHashedSignedTx(tx, txHash)).isOk
+    check validateMantleTxStateless(mkHashedSignedTx(tx, txHash), OperationDataLimit).isOk
 
   test "Multi-op transaction: rejects cross-op double-spend":
     let u1 = mkUtxo(100, 1, opIdSeed = 20)
@@ -430,7 +439,7 @@ suite "core/mantle/tx_validation — stateless invariants":
       channel: mkChannelId(1),
       inputs: Inputs(noteIds: @[u1.id]), # double-spent across ops
     ))
-    let r = validateMantleTxStateless(unhashedTx([op1, op2]))
+    let r = validateMantleTxStateless(unhashedTx([op1, op2]), OperationDataLimit)
     check r.error == StatelessLedgerError.DoubleSpend
 
   test "toStatelessLedgerError: maps EncodingError variants correctly":
@@ -445,8 +454,6 @@ suite "core/mantle/tx_validation — stateless invariants":
       toStatelessLedgerError(EncodingError.MultiSigSignaturesMismatch) == StatelessLedgerError.InvalidProof
       toStatelessLedgerError(EncodingError.MultiSigIndicesNonIncreasing) == StatelessLedgerError.InvalidProof
       toStatelessLedgerError(EncodingError.LengthExceeded) == StatelessLedgerError.InvalidProof
-      toStatelessLedgerError(EncodingError.MetadataLengthExceeded) == StatelessLedgerError.OperationDataExceeded
-      toStatelessLedgerError(EncodingError.InscriptionLengthExceeded) == StatelessLedgerError.OperationDataExceeded
       toStatelessLedgerError(EncodingError.InputsCountExceeded) == StatelessLedgerError.InvalidProof
       toStatelessLedgerError(EncodingError.OpsCountExceeded) == StatelessLedgerError.TooManyOps
 
@@ -458,34 +465,34 @@ suite "core/mantle/tx_validation — stateless invariants":
     ))
     for i in 0 .. MantleMaxOps:
       largeOps.add dummyOp
-    check validateMantleTxStateless(unhashedTx(largeOps)).error == StatelessLedgerError.TooManyOps
+    check validateMantleTxStateless(unhashedTx(largeOps), OperationDataLimit).error == StatelessLedgerError.TooManyOps
 
-  test "validateMantleTxStateless rejects an inscription over MaxOperationDataSize":
+  test "validateMantleTxStateless rejects an inscription above the limit of the era":
     let op = createChannelInscribeOp(ChannelInscribePayload(
       channelId: mkChannelId(1),
-      inscription: newSeq[byte](MaxOperationDataSize + 1),
+      inscription: newSeq[byte](int(OperationDataLimit) + 1),
       parent: default(Hash32),
       signer: testKp.pubkey,
     ))
     # A second op that fails a later phase-1 check pins the order: the
     # bound rejects op 0 before the empty inputs of op 1 are seen.
-    check validateMantleTxStateless(unhashedTx([op, createTransferOp(TransferPayload())])).error ==
-      StatelessLedgerError.OperationDataExceeded
+    check validateMantleTxStateless(
+      unhashedTx([op, createTransferOp(TransferPayload())]),
+      OperationDataLimit).error == StatelessLedgerError.OperationDataExceeded
 
-  test "validateMantleTxStateless rejects CHANNEL_DEPOSIT metadata over MaxOperationDataSize":
-    let op = createChannelDepositOp(ChannelDepositPayload(
-      channel: mkChannelId(1),
-      inputs: Inputs(noteIds: @[mkUtxo(100, 1).id]),
-      metadata: newSeq[byte](MaxOperationDataSize + 1),
-    ))
-    check validateMantleTxStateless(unhashedTx(op)).error == StatelessLedgerError.OperationDataExceeded
-
-  test "validateMantleTxStateless accepts CHANNEL_DEPOSIT metadata of exactly MaxOperationDataSize":
-    let op = createChannelDepositOp(ChannelDepositPayload(
-      channel: mkChannelId(1),
-      inputs: Inputs(noteIds: @[mkUtxo(100, 1).id]),
-      metadata: newSeq[byte](MaxOperationDataSize),
-    ))
-    check validateMantleTxStateless(unhashedTx(op)).isOk
+  test "validateMantleTxStateless applies ⌊7 · max_transactions_size / 8⌋ to CHANNEL_DEPOSIT metadata":
+    # Fails on a fixed limit: 876 bytes are below the era-0 limit.
+    # ⌊7 · 1001 / 8⌋ = ⌊875.875⌋ = 875.
+    template deposit(metadataLen: int): HashedSignedMantleTx =
+      unhashedTx(createChannelDepositOp(ChannelDepositPayload(
+        channel: mkChannelId(1),
+        inputs: Inputs(noteIds: @[mkUtxo(100, 1).id]),
+        metadata: newSeq[byte](metadataLen))))
+    let limit = CryptarchiaParameters(
+      maxTransactionsSize: 1001).maxOperationDataSize
+    check:
+      validateMantleTxStateless(deposit(875), limit).isOk
+      validateMantleTxStateless(deposit(876), limit).error ==
+        StatelessLedgerError.OperationDataExceeded
 
 {.pop.}

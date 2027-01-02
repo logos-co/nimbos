@@ -50,4 +50,20 @@ func byteLen*(tx: SignedMantleTx): int =
   ## Exact wire byte length of a SignedMantleTx without allocating buffers.
   byteLen(tx.tx) + byteLen(tx.opProofs)
 
+func rewardClaimTxSize*(): uint64 =
+  ## The encoded size of a transaction that holds one `CLAIM_POW_REWARD` and
+  ## the `TRANSFER` that spends its note.
+  # The transfer has one input, the note of the claim, and one output, the
+  # note that gives the reward to its owner.
+  let tx = SignedMantleTx(
+    tx: MantleTx(ops: @[
+      createClaimPowRewardOp(default(ClaimPowRewardPayload)),
+      createTransferOp(TransferPayload(
+        inputs: Inputs(noteIds: @[default(NoteId)]),
+        outputs: Outputs(notes: @[default(Note)])))]),
+    opProofs: @[
+      OpProof(kind: opfClaimPowReward, claimPowRewardProof: DefaultZkSignature),
+      OpProof(kind: opfTransfer, transferProof: DefaultZkSignature)])
+  uint64(byteLen(tx))
+
 {.pop.}

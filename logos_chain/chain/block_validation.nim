@@ -16,18 +16,19 @@
 import
   std/sequtils,
   bincode,
+  ../core/era/schedule,
   ../ledger/ledger,
   ../mempool
 from ../core/mantle/tx_validation import
   StatelessLedgerError, ValidSignedMantleTx, ValidGenesisMantleTx,
-  hasHeavyZkProof, validateMantleTxStateless, hashed, byteLen,
-  AnyHashedSignedMantleTx
+  hasHeavyZkProof, validateMantleTxStateless, checkOperationData, hashed, tx,
+  byteLen, AnyHashedSignedMantleTx
 export StatelessLedgerError
 
 from ../core/types import
   Block, BlockTxs, Proposal, body_root, ExpectedBedrockVersion,
-  MaxBlockSize, MaxUncles, asSeq, len, header, BlockId, blockId,
-  Header, UncleHeaders, encode, MaxBlockTxs,
+  asSeq, len, header, BlockId, blockId,
+  Header, UncleHeaders, encode,
   createGenesisHeader, verify_signature
 from ../core/mantle/tx_hashing import
   HashedSignedMantleTx, byteLen, signedTx
@@ -135,37 +136,45 @@ func validateHeader[T: AnyHashedSignedMantleTx](
 
   true
 
+func countsWithinLimits(
+    uncleCount, txCount: int, limits: CryptarchiaParameters): bool =
+  # `limits` is the record of the era of the slot of the block.
+  uncleCount <= int(limits.maxUncles) and txCount <= int(limits.maxTransactions)
+
+func signatureAndBytesWithinLimits[T: AnyHashedSignedMantleTx](
+    signature: Ed25519Signature,
+    txs: openArray[T],
+    limits: CryptarchiaParameters,
+): bool =
+  if signature == DefaultEd25519Signature:
+    return false
+
+  # The spec bounds uncles by count only; `max_transactions_size` covers the
+  # transactions.
+  txBytesLen(txs) <= int(limits.maxTransactionsSize)
+
 func validateBlockStructure[T: AnyHashedSignedMantleTx](
     signature: Ed25519Signature,
     uncleHeaders: UncleHeaders,
     txs: openArray[T],
+    limits: CryptarchiaParameters,
 ): bool =
-  if txs.len > MaxBlockTxs:
-    return false
-
-  if uncleHeaders.len > MaxUncles:
-    return false
-
-  if signature == DefaultEd25519Signature:
-    return false
-
-  # The spec bounds uncles by count only; MaxBlockSize covers the transactions.
-  if txBytesLen(txs) > MaxBlockSize:
-    return false
-
-  true
+  countsWithinLimits(uncleHeaders.len, txs.len, limits) and
+    signatureAndBytesWithinLimits(signature, txs, limits)
 
 func validateStatelessBlock[T: AnyHashedSignedMantleTx](
     header: Header,
     signature: Ed25519Signature,
     uncleHeaders: UncleHeaders,
     txs: openArray[T],
+    limits: CryptarchiaParameters,
 ): bool =
-  validateBlockStructure(signature, uncleHeaders, txs) and
+  validateBlockStructure(signature, uncleHeaders, txs, limits) and
     validateHeader(header, signature, uncleHeaders, txs)
 
 func admitBlock*(
     blk: Block,
+    eras: EraSchedule,
 ): Result[AdmittedBlock, BlockValidationError] =
   ## Multi-tier stateless block admission:
   ## Tier 0: Structural & size bounds (~1 µs)
@@ -173,7 +182,9 @@ func admitBlock*(
   ## Tier 2b: Header Ed25519 signature verification
   ##
   ## On successful validation, transitions Block into AdmittedBlock.
-  if not validateStatelessBlock(blk.header, blk.signature, blk.uncleHeaders, blk.txs.asSeq):
+  if not validateStatelessBlock(
+      blk.header, blk.signature, blk.uncleHeaders, blk.txs.asSeq,
+      eras.parametersOfSlot(blk.header.slot).cryptarchia):
     return err(BlockValidationError(kind: BlockValidationErrorKind.InvalidBlockStructure))
 
   ok(AdmittedBlock(
@@ -187,12 +198,27 @@ func admitBlock*(
 func admitProposal*(
     proposal: Proposal,
     mempool: Mempool,
+    eras: EraSchedule,
 ): Result[AdmittedBlock, ProposalValidationError] =
   ## Runs every proposal check that needs no chain state, with the
   ## transactions that the references resolve to in `mempool`.
   # Header bytes and the signature are checked before any mempool access.
   if not headerRulesHold(proposal.header):
     return err(ProposalValidationError.InvalidHeader)
+
+  # Block Proposal Validation, step 1: "These checks precede any allocation
+  # proportional to a count and any mempool lookup." The decoder bounds the
+  # counts by the encoding only. Thus, the limits of the era apply here,
+  # before the lookups and before the hash of the uncle headers. The decoder
+  # allocates for a count up to the encoding bound before this check.
+  # TODO(#312): read the slot from the first bytes and give the decoder the
+  # limits of the era of that slot. Then the decoder refuses a count above
+  # the limit before it allocates.
+  let era = eras.era_of_slot(proposal.header.slot)
+  template limits: CryptarchiaParameters = eras.parameters(era).cryptarchia
+  if not countsWithinLimits(
+      proposal.uncleHeaders.len, proposal.references.len, limits):
+    return err(ProposalValidationError.InvalidStructure)
 
   if not verify_signature(proposal.header, proposal.signature):
     return err(ProposalValidationError.InvalidSignature)
@@ -207,7 +233,9 @@ func admitProposal*(
   if body_root(proposal.uncleHeaders.asSeq, validTxs) != proposal.header.bodyRoot:
     return err(ProposalValidationError.BodyRootMismatch)
 
-  if not validateBlockStructure(proposal.signature, proposal.uncleHeaders, validTxs):
+  # The counts are already within the limits: each reference gave one
+  # transaction.
+  if not signatureAndBytesWithinLimits(proposal.signature, validTxs, limits):
     return err(ProposalValidationError.InvalidStructure)
 
   ok(AdmittedBlock(
@@ -246,6 +274,7 @@ proc validatePol*(
 proc validateStatelessTransactions*(
     blk: AdmittedBlock,
     mempool: Mempool,
+    eras: EraSchedule,
 ): Result[ValidBlock, BlockValidationError] =
   ## Tier 3b: stateless checks of the transactions of `blk`, light before heavy
   ## ZK.
@@ -259,19 +288,35 @@ proc validateStatelessTransactions*(
       txs: validTxs,
     )
 
-  template validateTx(htx: HashedSignedMantleTx): untyped =
-    validateMantleTxStateless(htx).valueOr:
-      return err(BlockValidationError(
-        kind: BlockValidationErrorKind.StatelessTxRejected,
-        statelessError: error,
-      ))
+  # The era of the slot of the block validates its transactions.
+  let dataLimit =
+    eras.parametersOfSlot(blk.header.slot).cryptarchia.maxOperationDataSize
+  template rejected(cause: StatelessLedgerError): untyped =
+    err(BlockValidationError(
+      kind: BlockValidationErrorKind.StatelessTxRejected,
+      statelessError: cause,
+    ))
+  # Eras, Era of Chain Data: the `MAX_OPERATION_DATA_SIZE` "is that of the era
+  # that validates the transaction: the era of the slot of the block that
+  # carries it". The mempool applied the limit of the era in force at
+  # admission. Thus, a transaction from the mempool gets the limit of the
+  # block here. Its other checks do not depend on the era.
+  template checkKnown(vtx: ValidSignedMantleTx) =
+    checkOperationData(vtx.tx, dataLimit).isOkOr:
+      return rejected(error)
 
   # Each admitted block is applied one time (`processBlock`, `takeChildren`),
   # so the list moves out.
   if blk.txsVerified:
+    for vtx in blk.validTxs:
+      checkKnown(vtx)
     return ok(validBlock(move(blk.validTxs)))
 
   template txs: untyped = blk.txs.asSeq
+  template validateTx(htx: HashedSignedMantleTx): untyped =
+    validateMantleTxStateless(htx, dataLimit).valueOr:
+      return rejected(error)
+
   var
     heavyIndices: seq[int]
     res = newSeq[ValidSignedMantleTx](txs.len)
@@ -286,6 +331,7 @@ proc validateStatelessTransactions*(
         else:
           res[i] = validateTx(htx)
         continue
+    checkKnown(known)
     res[i] = known
 
   # Pass 2: Validate unverified heavy ZK txs (only if any exist)

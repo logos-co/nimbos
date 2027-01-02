@@ -8,7 +8,8 @@
 ## In-memory transaction pool for Mantle transactions.
 ## Transactions are stored in insertion order and dynamically evaluated against
 ## active LedgerState base fee rates during block proposal construction.
-## Spec: [Execution Market — Block Construction](https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/execution-market.md#block-builder-mechanism-block-construction)
+## Spec: [Execution Market — Block Construction](https://github.com/logos-co/logos-lips/blob/a35a3dca7bf1c7f134e3bbc8d2d057965c4bdb3d/docs/blockchain/raw/execution-market.md#block-builder-mechanism-block-construction)
+## Spec: [Mempool 1.3.0](https://github.com/logos-co/logos-lips/blob/a35a3dca7bf1c7f134e3bbc8d2d057965c4bdb3d/docs/blockchain/raw/mempool.md#retirement)
 
 {.push raises: [], gcsafe.}
 
@@ -16,19 +17,20 @@ import
   std/[deques, tables],
   minilru,
   results,
+  ./core/era/schedule,
   ./core/mantle/[gas, proofs, tx_hashing, tx_types, tx_validation]
 
 export results
 
-from ./core/mantle/primitives import MaxBlockTxs, SlotNumber
+from ./consensus/clock import WallclockSeconds
+from ./core/mantle/primitives import SlotNumber
 
-const
-  DefaultMempoolCapacity = 10_240
-  MempoolMaxAgeSlots = 100'u64
+const DefaultMempoolCapacity = 10_240
 
-func maxMempoolCapacity*(securityParam: uint64): uint64 {.inline.} =
+func maxMempoolCapacity*(
+    securityParam: uint64, maxTransactions: uint16): uint64 =
   ## Returns mempool capacity as 10x the maximum unfinalized branch transactions.
-  uint64(10 * max(securityParam, 1'u64) * MaxBlockTxs)
+  10 * max(securityParam, 1'u64) * uint64(maxTransactions)
 
 type
   MempoolError* {.pure.} = enum
@@ -37,60 +39,141 @@ type
   MempoolItem = ref object
     tx*: ValidSignedMantleTx
     addedAtSlot*: SlotNumber
+    admittedAt*: WallclockSeconds
+    retiredAt: WallclockSeconds
     byteSize*: Opt[int] ## Lazily computed serialized byte length; cached on first proposal evaluation to avoid re-encoding
     execGas*: Opt[Gas]  ## Lazily computed execution gas; cached on first proposal evaluation to avoid repeated gas checks
 
+  TimedHash = tuple[hash: Hash32, time: WallclockSeconds]
+
   Mempool* = ref object
+    eras: EraSchedule
+      # Mempool, Parameters: "`TRANSACTION_TTL` and `RETIREMENT_GRACE` are
+      # era parameters ... Those in force are those of the era in force."
     txs*: Table[Hash32, MempoolItem]
     byPrefix: Table[TxReference, MempoolItem]
       # One transaction for each prefix, over `txs` and `graceCache`
       # together.
-    queue*: Deque[Hash32]
+    queue: Deque[MempoolItem]
+      # Pending items in admission order. Each admission makes a new item.
+      # An entry that is not the item that `txs` holds for its hash is out
+      # of date: the transaction left the pending set, or it became pending
+      # again.
     graceCache*: LruCache[Hash32, MempoolItem]
+      # The retired transactions. The bound is a local memory limit and not
+      # a spec rule. `prune` discards an entry after the grace time.
+    retiredQueue: Deque[TimedHash]
+      # Retired hashes in retirement order, each with its `retiredAt`. It has
+      # no bound of its own: it holds at most the retirements of one grace
+      # time, and the entries that are out of date.
     capacity*: uint64
     lastAddedSlot*: SlotNumber
+    lastAdmittedAt: WallclockSeconds
+    lastRetiredAt: WallclockSeconds
 
 func len*(m: Mempool): int =
   m.txs.len
 
-func init*(_: typedesc[Mempool],
+func init*(_: typedesc[Mempool], eras: EraSchedule,
     capacity = uint64(DefaultMempoolCapacity)): Mempool =
+  ## A pool that reads its TTL and its grace time from `eras`.
   let cap = max(capacity, 1'u64)
   Mempool(
+    eras: eras,
     graceCache: LruCache[Hash32, MempoolItem].init(int(cap)),
     capacity: cap
   )
 
+func age(now, since: WallclockSeconds): uint64 =
+  # The spec subtracts unbounded integers, where a negative age is not yet
+  # due. The times here are `uint64`, and the clamp in `add` and in `retire`
+  # can put `since` above `now` when the clock moves backward. Thus, the age
+  # saturates at 0.
+  if now > since: now - since else: 0
+
+func isPending(m: Mempool, entry: MempoolItem): bool =
+  # False for an entry of `queue` that is out of date.
+  m.txs.withValue(entry.tx.hash, held):
+    return held[] == entry
+  false
+
+iterator pendingItems*(m: Mempool): MempoolItem =
+  ## The pending transactions in admission order.
+  for entry in m.queue:
+    if m.isPending(entry):
+      yield entry
+
+func isRetired(m: Mempool, entry: TimedHash): bool =
+  # False for an entry of `retiredQueue` that is out of date: the
+  # transaction became pending again, the cache evicted it, or it
+  # was retired again at a later time. Only the grace cache is read.
+  let item = m.graceCache.peek(entry.hash).valueOr:
+    return false
+  item.retiredAt == entry.time
+
 proc unindexPrefix(m: Mempool, hash: Hash32) =
-  # Each prefix has one transaction, so the entry of this prefix is `hash`.
+  # Each prefix has one transaction. Thus, the entry of this prefix is `hash`.
   m.byPrefix.del(txReference(hash))
 
-proc remove*(m: Mempool, hash: Hash32, moveToGrace: bool) =
-  m.txs.withValue(hash, item):
-    if moveToGrace:
-      # The hash stays in the index. An entry that the cache evicts leaves it.
-      for entry in m.graceCache.putWithEvicted(hash, item[]):
-        if entry.evicted:
-          m.unindexPrefix(entry.key)
+proc remove*(m: Mempool, hash: Hash32) =
+  ## Discards a pending transaction. It does not stay resolvable.
+  var item: MempoolItem
+  if m.txs.pop(hash, item):
+    m.unindexPrefix(hash)
+
+proc retire(m: Mempool, hash: Hash32, now: WallclockSeconds) =
+  # Mempool, Effects of Retirement: `retire`. The caller runs `prune` first.
+  var item: MempoolItem
+  if not m.txs.pop(hash, item):
+    return
+  # The clamp keeps `retiredQueue` in time order when the clock moves backward.
+  let retiredAt = max(now, m.lastRetiredAt)
+  item.retiredAt = retiredAt
+  # The hash stays in the index. An entry that the cache evicts leaves it.
+  for entry in m.graceCache.putWithEvicted(hash, item):
+    if entry.evicted:
+      m.unindexPrefix(entry.key)
+  m.retiredQueue.addLast((hash, retiredAt))
+  m.lastRetiredAt = retiredAt
+
+proc prune*(m: Mempool, now: WallclockSeconds) =
+  ## Discards each retired transaction whose retirement is as old as the
+  ## grace time of the era in force at `now`, or older.
+  # Mempool, Effects of Retirement: `prune`.
+  let grace = m.eras.parametersInForce(now).mempool.retirementGraceInSeconds
+  while m.retiredQueue.len > 0:
+    let entry = m.retiredQueue.peekFirst()
+    if not m.isRetired(entry):
+      discard m.retiredQueue.popFirst()
+    elif age(now, entry.time) >= grace:
+      discard m.retiredQueue.popFirst()
+      m.graceCache.del(entry.hash)
+      m.unindexPrefix(entry.hash)
     else:
-      m.unindexPrefix(hash)
-    m.txs.del(hash)
+      break
 
 proc compactQueue(m: Mempool) =
-  var newQueue = initDeque[Hash32](m.txs.len)
-  for h in m.queue:
-    if h in m.txs:
-      newQueue.addLast(h)
+  var newQueue = initDeque[MempoolItem](m.txs.len)
+  for entry in m.pendingItems:
+    newQueue.addLast(entry)
   m.queue = newQueue
 
 proc add*(
     m: Mempool,
     tx: sink ValidSignedMantleTx,
     currentSlot: SlotNumber,
+    now: WallclockSeconds,
 ): bool =
-  # Clamp to lastAddedSlot to preserve monotonic insertion order against minor clock skew/NTP slewing
+  ## Admits `tx` at slot `currentSlot` and time `now`. False when the pool
+  ## holds the transaction, or another one with the same prefix.
+  # Mempool, Effects of Retirement: the node "runs `prune` before it admits
+  # a transaction".
+  m.prune(now)
+  # Clamp to the last slot and time, to keep the queue in admission order
+  # against minor clock skew and NTP slewing.
   let
     effectiveSlot = max(currentSlot, m.lastAddedSlot)
+    admittedAt = max(now, m.lastAdmittedAt)
     hash = tx.hash
     prefix = txReference(hash)
   if hash in m.txs:
@@ -108,9 +191,9 @@ proc add*(
 
   while uint64(m.txs.len) >= m.capacity and m.queue.len > 0:
     # Evict oldest transaction to grace cache when capacity is reached
-    let oldestHash = m.queue.popFirst()
-    if oldestHash in m.txs:
-      m.remove(oldestHash, moveToGrace = true)
+    let oldest = m.queue.popFirst()
+    if m.isPending(oldest):
+      m.retire(oldest.tx.hash, now)
       break
 
   if m.queue.len > int(m.capacity * 2) and m.txs.len < m.queue.len div 2:
@@ -119,13 +202,15 @@ proc add*(
   let item = MempoolItem(
     tx: tx,
     addedAtSlot: effectiveSlot,
+    admittedAt: admittedAt,
     byteSize: Opt.none(int),
     execGas: Opt.none(Gas),
   )
   m.txs[hash] = item
   m.byPrefix[prefix] = item
-  m.queue.addLast(hash)
+  m.queue.addLast(item)
   m.lastAddedSlot = effectiveSlot
+  m.lastAdmittedAt = admittedAt
   true
 
 func contains*(m: Mempool, hash: Hash32): bool =
@@ -147,32 +232,38 @@ func resolve*(m: Mempool, reference: TxReference): Opt[ValidSignedMantleTx] =
     return Opt.some(item[].tx)
   Opt.none(ValidSignedMantleTx)
 
-proc pruneExpiredTxs*(m: Mempool, currentSlot: SlotNumber) =
+proc retireExpired*(m: Mempool, now: WallclockSeconds) =
+  ## Retires each pending transaction whose age reaches the TTL of the era
+  ## in force at `now`.
+  # Mempool, Expiry: "A pending transaction whose age reaches
+  # `TRANSACTION_TTL` is retired."
+  m.prune(now)
+  let ttl = m.eras.parametersInForce(now).mempool.transactionTtlInSeconds
   while m.queue.len > 0:
-    let hash = m.queue.peekFirst()
-    var
-      isExpired = false
-      found = false
-    m.txs.withValue(hash, item):
-      found = true
-      if currentSlot > item[].addedAtSlot + MempoolMaxAgeSlots:
-        isExpired = true
-
-    if not found:
+    let entry = m.queue.peekFirst()
+    if not m.isPending(entry):
+      # An entry that is out of date does not stop the loop. If it did, each
+      # transaction behind it would expire late.
       discard m.queue.popFirst()
-    elif isExpired:
+    elif age(now, entry.admittedAt) >= ttl:
       discard m.queue.popFirst()
-      m.remove(hash, moveToGrace = true)
+      m.retire(entry.tx.hash, now)
     else:
       break
 
-proc pruneTxs*(m: Mempool, txs: openArray[ValidSignedMantleTx]) =
+proc pruneTxs*(
+    m: Mempool,
+    txs: openArray[ValidSignedMantleTx],
+    now: WallclockSeconds,
+) =
+  ## Retires the transactions of a block that entered the canonical chain.
   # TODO(mempool): Retain mined transactions in graceCache so concurrent or competing
   # fork proposals can resolve shared references during block reconstruction.
   # In a follow-up PR, replace this with an unfinalized canonical transaction index
   # (tip to LIB) to eliminate reliance on bounded LRU grace eviction under high mempool churn.
+  m.prune(now)
   for vtx in txs:
-    m.remove(vtx.hash, moveToGrace = true)
+    m.retire(vtx.hash, now)
 
 func getKnownValid*(m: Mempool, htx: HashedSignedMantleTx): Opt[ValidSignedMantleTx] =
   ## Fast-path validation check: retrieves an already-validated transaction from the active mempool

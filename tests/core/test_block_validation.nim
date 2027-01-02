@@ -21,8 +21,10 @@ import
   ./mantle/test_helpers,
   ../logos_chain/sync/helpers,
   ../testutil
-from ../../logos_chain/core/mantle/primitives import MaxBlockTxs, SlotNumber
-from ../ledger/test_helpers import testLedgerConfig, testGenesisLedgerState
+from ../../logos_chain/core/mantle/primitives import SlotNumber
+from ../ledger/test_helpers import
+  testEras, testErasWith, twoErasWith, testLedgerConfig,
+  testGenesisLedgerState
 
 func admitWithTopology(
     blk: Block,
@@ -31,7 +33,7 @@ func admitWithTopology(
 ): Result[tuple[admittedBlk: AdmittedBlock, isOrphan: bool], BlockApplyError] =
   let
     status = ?checkTopology(blk.header, cs, ledger)
-    admittedBlk = admitBlock(blk).valueOr:
+    admittedBlk = admitBlock(blk, ledger.config.eras).valueOr:
       return err(toBlockApplyError(error))
   ok((admittedBlk: admittedBlk, isOrphan: status == TopologyStatus.Orphan))
 
@@ -51,7 +53,7 @@ proc validate(genesis: ValidBlock, blk: Block): Result[ValidBlock, BlockValidati
   if isOrphan:
     return err(BlockValidationError(kind: BlockValidationErrorKind.UnviableFork))
   discard ?validatePol(admittedBlk, ledger)
-  validateStatelessTransactions(admittedBlk, nil)
+  validateStatelessTransactions(admittedBlk, nil, testLedgerConfig.eras)
 
 proc treeWithLib(genesis: ValidBlock): tuple[cs: ConsensusState, b1, b2: ValidBlock] =
   ## ConsensusState with security parameter 1 holding genesis, b1, b2, b3; the LIB is b2.
@@ -117,15 +119,6 @@ suite "core/block_validation":
     b1.uncleHeaders = UncleHeaders(@[sampleUncle(0x11'u8), sampleUncle(0x22'u8)])
     check validate(genesis, b1).isErr
 
-  test "rejects more than MaxUncles uncles":
-    let
-      sm = minimalHashedSignedTx()
-      genesis = testGenesisBlock()
-      uncle = sampleUncle(0x33'u8)
-    var b1 = childBlock(genesis.header, blockId(genesis.header), SlotNumber(1), [sm])
-    b1.uncleHeaders = UncleHeaders(@[uncle, uncle, uncle, uncle, uncle])
-    check validate(genesis, b1).isErr
-
   test "rejects a transaction with mismatched ops and opProofs counts":
     let
       badProof = OpProof(kind: opfTransfer, transferProof: default(ZkSigProof))
@@ -160,45 +153,173 @@ suite "core/block_validation":
       b1 = childBlock(genesis.header, blockId(genesis.header), SlotNumber(1), [badHtx])
     check validate(genesis, b1).isErr
 
-suite "core/block_validation — inclusive size and count bounds":
-  test "a block whose tx bytes are exactly MaxBlockSize is accepted":
+suite "core/block_validation — limits of the era record":
+  test "admitBlock rejects a block with 3 uncles when max_uncles is 2":
+    # Fails on a fixed limit of 4 uncles: the body root commits to each list.
     let
+      eras = testErasWith:
+        record.cryptarchia.maxUncles = 2
+      sm = minimalHashedSignedTx()
       genesis = testGenesisBlock()
-      # Only the serialized transactions count; header and block signature don't.
-      tx = mkSizedTx(MaxBlockSize)
-    check encodeSignedMantleTx(tx).get.len == MaxBlockSize
-    let b1 = childBlock(
-      genesis.header, blockId(genesis.header), SlotNumber(1), [tx])
-    check validate(genesis, b1).isOk
+      gid = blockId(genesis.header)
+      uncles = [sampleUncle(0x11'u8), sampleUncle(0x22'u8), sampleUncle(0x33'u8)]
+      atLimit = childBlock(
+        genesis.header, gid, SlotNumber(1), [sm], uncles.toOpenArray(0, 1))
+      above = childBlock(genesis.header, gid, SlotNumber(1), [sm], uncles)
+    check:
+      admitBlock(atLimit, eras).isOk
+      admitBlock(above, eras).error.kind ==
+        BlockValidationErrorKind.InvalidBlockStructure
 
-  test "one byte past MaxBlockSize is rejected":
+  test "admitBlock rejects a block with one transaction more than max_transactions":
+    # Fails on a fixed limit of 1024 transactions.
     let
+      eras = testErasWith:
+        record.cryptarchia.maxTransactions = 3
       genesis = testGenesisBlock()
-      tx = mkSizedTx(MaxBlockSize + 1)
-      b1 = childBlock(
+      gid = blockId(genesis.header)
+      tx = minimalHashedSignedTx()
+      atLimit = childBlock(genesis.header, gid, SlotNumber(1), newSeqWith(3, tx))
+      above = childBlock(genesis.header, gid, SlotNumber(1), newSeqWith(4, tx))
+    check:
+      admitBlock(atLimit, eras).isOk
+      admitBlock(above, eras).error.kind ==
+        BlockValidationErrorKind.InvalidBlockStructure
+
+  test "admitBlock rejects a block with one byte more than max_transactions_size":
+    # Fails on a fixed limit of 2 MiB. Only the encoded transactions count.
+    # The header and the signature of the block do not.
+    let
+      eras = testErasWith:
+        record.cryptarchia.maxTransactionsSize = 4096
+      genesis = testGenesisBlock()
+      gid = blockId(genesis.header)
+      atLimit = childBlock(genesis.header, gid, SlotNumber(1), [mkSizedTx(4096)])
+      above = childBlock(genesis.header, gid, SlotNumber(1), [mkSizedTx(4097)])
+    check:
+      admitBlock(atLimit, eras).isOk
+      admitBlock(above, eras).error.kind ==
+        BlockValidationErrorKind.InvalidBlockStructure
+
+  test "admitProposal rejects more references than max_transactions before it reads the mempool":
+    # The mempool holds none of the transactions. A lookup gives
+    # `UnresolvedReference`. Thus, `InvalidStructure` shows that no lookup ran.
+    let
+      eras = testErasWith:
+        record.cryptarchia.maxTransactions = 1
+      genesis = testGenesisBlock()
+      proposal = childProposal(
+        genesis.header, blockId(genesis.header), SlotNumber(1),
+        [mkValidTxWithOps(1, 1), mkValidTxWithOps(1, 2)])
+    check admitProposal(proposal, Mempool.init(testEras()), eras).error ==
+      ProposalValidationError.InvalidStructure
+
+  test "admitProposal accepts as many references as max_transactions":
+    let
+      eras = testErasWith:
+        record.cryptarchia.maxTransactions = 1
+      genesis = testGenesisBlock()
+      tx = mkValidTxWithOps(1, 1)
+      proposal = childProposal(
         genesis.header, blockId(genesis.header), SlotNumber(1), [tx])
-    check validate(genesis, b1).isErr
+      mempool = Mempool.init(eras)
+    check:
+      mempool.addAt(tx, SlotNumber(0))
+      admitProposal(proposal, mempool, eras).isOk
 
-  test "a block with exactly MaxBlockTxs transactions is accepted":
+  test "admitBlock refuses 1 uncle when max_uncles is 0":
     let
+      eras = testErasWith:
+        record.cryptarchia.maxUncles = 0
       genesis = testGenesisBlock()
-      tx = minimalHashedSignedTx()
-      txs = newSeqWith(MaxBlockTxs, tx)
-      b1 = childBlock(genesis.header, blockId(genesis.header), SlotNumber(1), txs)
-    check validate(genesis, b1).isOk
+      gid = blockId(genesis.header)
+      sm = minimalHashedSignedTx()
+      none = childBlock(genesis.header, gid, SlotNumber(1), [sm])
+      one = childBlock(
+        genesis.header, gid, SlotNumber(1), [sm], [sampleUncle(0x11'u8)])
+    check:
+      admitBlock(none, eras).isOk
+      admitBlock(one, eras).error.kind ==
+        BlockValidationErrorKind.InvalidBlockStructure
 
-  test "one transaction past MaxBlockTxs is rejected":
+suite "core/block_validation — the era of the slot of the block":
+  # Era 1 starts at slot 200. A read of the record of era 0 for each slot
+  # fails these tests.
+  test "admitBlock applies max_uncles of the era of the slot":
     let
+      eras = twoErasWith:
+        record.cryptarchia.maxUncles = 2
       genesis = testGenesisBlock()
-      tx = minimalHashedSignedTx()
-      txs = newSeqWith(MaxBlockTxs, tx)
-      b1 = childBlock(genesis.header, blockId(genesis.header), SlotNumber(1), txs)
-      overLong = Block(
-        header: b1.header,
-        signature: b1.signature,
-        txs: BlockTxs(newSeqWith(MaxBlockTxs + 1, tx)),
-      )
-    check validate(genesis, overLong).isErr
+      gid = blockId(genesis.header)
+      sm = minimalHashedSignedTx()
+      uncles = [sampleUncle(0x11'u8), sampleUncle(0x22'u8), sampleUncle(0x33'u8)]
+      inEra0 = childBlock(genesis.header, gid, SlotNumber(199), [sm], uncles)
+      inEra1 = childBlock(genesis.header, gid, SlotNumber(200), [sm], uncles)
+    check:
+      admitBlock(inEra0, eras).isOk
+      admitBlock(inEra1, eras).error.kind ==
+        BlockValidationErrorKind.InvalidBlockStructure
+
+  test "admitProposal applies max_transactions of the era of the slot":
+    # The mempool holds none of the transactions. `UnresolvedReference` shows
+    # that the count was within the limit.
+    let
+      eras = twoErasWith:
+        record.cryptarchia.maxTransactions = 1
+      genesis = testGenesisBlock()
+      gid = blockId(genesis.header)
+      txs = [mkValidTxWithOps(1, 1), mkValidTxWithOps(1, 2)]
+      inEra0 = childProposal(genesis.header, gid, SlotNumber(199), txs)
+      inEra1 = childProposal(genesis.header, gid, SlotNumber(200), txs)
+    check:
+      admitProposal(inEra0, Mempool.init(eras), eras).error ==
+        ProposalValidationError.UnresolvedReference
+      admitProposal(inEra1, Mempool.init(eras), eras).error ==
+        ProposalValidationError.InvalidStructure
+
+  test "validateStatelessTransactions applies the operation data limit of the era of the block to a known transaction":
+    # `max_transactions_size` of 4096 bytes gives a limit of 3584 bytes in
+    # era 1. The mempool admitted the transaction under era 0.
+    let
+      eras = twoErasWith:
+        record.cryptarchia.maxTransactionsSize = 4096
+      genesis = testGenesisBlock()
+      gid = blockId(genesis.header)
+      tx = createValidTxForTest(mkInscriptionTx(3585))
+      mempool = Mempool.init(eras)
+      blockInEra0 = childBlock(genesis.header, gid, SlotNumber(199), [tx.hashed])
+      blockInEra1 = childBlock(genesis.header, gid, SlotNumber(200), [tx.hashed])
+      proposalInEra1 = childProposal(genesis.header, gid, SlotNumber(200), [tx])
+    check mempool.addAt(tx, SlotNumber(1))
+    let
+      fromBlock0 = validateStatelessTransactions(
+        admitBlock(blockInEra0, eras).get, mempool, eras)
+      fromBlock1 = validateStatelessTransactions(
+        admitBlock(blockInEra1, eras).get, mempool, eras)
+      fromProposal1 = validateStatelessTransactions(
+        admitProposal(proposalInEra1, mempool, eras).get, mempool, eras)
+    check:
+      fromBlock0.isOk
+      fromBlock1.error.statelessError ==
+        StatelessLedgerError.OperationDataExceeded
+      fromProposal1.error.statelessError ==
+        StatelessLedgerError.OperationDataExceeded
+
+  test "admitProposal rejects a proposal with 3 uncles when max_uncles is 2":
+    # Fails on a fixed limit of 4 uncles: the body root commits to the list.
+    let
+      eras = testErasWith:
+        record.cryptarchia.maxUncles = 2
+      genesis = testGenesisBlock()
+      gid = blockId(genesis.header)
+      uncles = [sampleUncle(0x11'u8), sampleUncle(0x22'u8), sampleUncle(0x33'u8)]
+      atLimit = childProposal(
+        genesis.header, gid, SlotNumber(1), [], uncles.toOpenArray(0, 1))
+      above = childProposal(genesis.header, gid, SlotNumber(1), [], uncles)
+    check:
+      admitProposal(atLimit, Mempool.init(testEras()), eras).isOk
+      admitProposal(above, Mempool.init(testEras()), eras).error ==
+        ProposalValidationError.InvalidStructure
 
 suite "core/block_validation — multi-tier evaluation order":
   test "Tier 2: header signature failure short-circuits with InvalidBlockStructure":
@@ -380,8 +501,8 @@ suite "core/block_validation — multi-tier evaluation order":
       cs = ConsensusState.init(genesis.header, securityParam = 1'u64, densitySlotWindow = 100'u64, forkChoiceRule = ForkChoiceRule.Online)
       state = testGenesisLedgerState()
       ledger = Ledger[BlockId].init(gid, state, testLedgerConfig, mockVerifyLeaderProof)
-    var mempool = Mempool.init()
-    check mempool.add(validLightTx, SlotNumber(0))
+    var mempool = Mempool.init(testEras())
+    check mempool.addAt(validLightTx, SlotNumber(0))
 
     # Construct wire tx with same hash as mempool tx, but with corrupted proof
     var tamperedSignedTx = validLightTx.hashed.signedTx
@@ -395,7 +516,8 @@ suite "core/block_validation — multi-tier evaluation order":
       blk = childBlock(genesis.header, gid, SlotNumber(1), [tamperedHtx])
       (admittedBlk, isOrphan) = admitWithTopology(blk, cs, ledger).expect("header valid")
     check not isOrphan
-    let res = validateStatelessTransactions(admittedBlk, mempool)
+    let res = validateStatelessTransactions(
+      admittedBlk, mempool, testLedgerConfig.eras)
     check:
       res.isErr
       res.error.kind == BlockValidationErrorKind.StatelessTxRejected
@@ -416,8 +538,8 @@ suite "core/block_validation — multi-tier evaluation order":
       vtx = mkValidTx(tx)
       htx = vtx.hashed
 
-    var mempool = Mempool.init()
-    check mempool.add(vtx, SlotNumber(0))
+    var mempool = Mempool.init(testEras())
+    check mempool.addAt(vtx, SlotNumber(0))
 
     # 2. Build block containing this transaction
     let
@@ -436,13 +558,15 @@ suite "core/block_validation — multi-tier evaluation order":
       ledger = Ledger[BlockId].init(gid, state, testLedgerConfig, mockVerifyLeaderProof)
       (admittedBlk, isOrphan) = admitWithTopology(child, cs, ledger).expect("header valid")
     check not isOrphan
-    let res = validateStatelessTransactions(admittedBlk, mempool)
+    let res = validateStatelessTransactions(
+      admittedBlk, mempool, testLedgerConfig.eras)
     check res.isOk
 
     # 5. Negative check: with empty mempool, Tier 3 falls back to stateless validation and FAILS with VerifierNotInitialised
     let
-      emptyMempool = Mempool.init()
-      resMiss = validateStatelessTransactions(admittedBlk, emptyMempool)
+      emptyMempool = Mempool.init(testEras())
+      resMiss = validateStatelessTransactions(
+        admittedBlk, emptyMempool, testLedgerConfig.eras)
     check:
       resMiss.isErr
       resMiss.error.kind == BlockValidationErrorKind.StatelessTxRejected
@@ -465,7 +589,8 @@ suite "core/block_validation — multi-tier evaluation order":
     check not isOrphan3
     let
       headerState = validatePol(admittedBlk3, ledger).expect("header state")
-      validBlk = validateStatelessTransactions(admittedBlk3, nil).expect("stateless txs")
+      validBlk = validateStatelessTransactions(
+        admittedBlk3, nil, testLedgerConfig.eras).expect("stateless txs")
       res = prepareBlockUpdate(validBlk, ledger, headerState)
     check res.isErr and res.error.kind == BlockValidationErrorKind.TransactionsRejected
 

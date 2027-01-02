@@ -24,11 +24,17 @@ import
 
 from ../../logos_chain/utils/dynamic_merkle_tree import root
 
+func configWithMaxBytes(maxBytes: int): LedgerConfig =
+  ## `testLedgerConfig` with `maxBytes` as `max_transactions_size` of its era.
+  var record = testEraRecord()
+  record.cryptarchia.maxTransactionsSize = uint32(maxBytes)
+  testLedgerConfigOf(record)
+
 suite "chain/proposal":
   test "selectTxsForProposal lazily caches byteSize and execGas":
-    var m = Mempool.init()
+    var m = Mempool.init(testEras())
     let tx1 = mkValidTxWithOps(1, 1)
-    check m.add(tx1, SlotNumber(1)) == true
+    check m.addAt(tx1, SlotNumber(1)) == true
 
     # Initially metrics are uncomputed (Opt.none)
     check:
@@ -48,15 +54,15 @@ suite "chain/proposal":
       m.txs[tx1.hash].execGas.isSome
       m.txs[tx1.hash].byteSize.get == tx1.byteLen
 
-  test "selectProposalReferences enforces maxBytes budget":
-    var m = Mempool.init()
+  test "selectProposalReferences enforces max_transactions_size of the era":
+    var m = Mempool.init(testEras())
     let
       tx1 = mkValidTxWithOps(1, 1)
       tx2 = mkValidTxWithOps(1, 2)
 
     check:
-      m.add(tx1, SlotNumber(1)) == true
-      m.add(tx2, SlotNumber(2)) == true
+      m.addAt(tx1, SlotNumber(1)) == true
+      m.addAt(tx2, SlotNumber(2)) == true
 
     var state = testGenesisLedgerState()
     state.feeMarket.executionBaseFee = 0
@@ -67,8 +73,7 @@ suite "chain/proposal":
       tx2Bytes = tx2.byteLen
       # With byte limit allowing only 1 tx
       refs = m.selectProposalReferences(
-        state, testLedgerConfig, SlotNumber(10),
-        maxBytes = tx1Bytes + tx2Bytes - 1,
+        state, configWithMaxBytes(tx1Bytes + tx2Bytes - 1), SlotNumber(10),
         verifyPoq = acceptAllPoq, verifyZk = acceptAllZkSig,
       ).get
     check:
@@ -77,8 +82,7 @@ suite "chain/proposal":
 
     # With byte limit allowing both txs
     let refsAll = m.selectProposalReferences(
-      state, testLedgerConfig, SlotNumber(10),
-      maxBytes = tx1Bytes + tx2Bytes,
+      state, configWithMaxBytes(tx1Bytes + tx2Bytes), SlotNumber(10),
       verifyPoq = acceptAllPoq, verifyZk = acceptAllZkSig,
     ).get
     check:
@@ -86,31 +90,84 @@ suite "chain/proposal":
       refsAll[0] == tx1.hash
       refsAll[1] == tx2.hash
 
+  test "selectProposalReferences stops at max_transactions of the era":
+    # Fails on a fixed limit of 1024 transactions.
+    var
+      m = Mempool.init(testEras())
+      state = testGenesisLedgerState()
+      record = testEraRecord()
+    let
+      tx1 = mkValidTxWithOps(1, 1)
+      tx2 = mkValidTxWithOps(1, 2)
+    state.feeMarket.executionBaseFee = 0
+    state.feeMarket.storageGasPrice = 0
+    check:
+      m.addAt(tx1, SlotNumber(1))
+      m.addAt(tx2, SlotNumber(2))
+
+    record.cryptarchia.maxTransactions = 1
+    let refs = m.selectProposalReferences(
+      state, testLedgerConfigOf(record), SlotNumber(10),
+      verifyPoq = acceptAllPoq, verifyZk = acceptAllZkSig,
+    ).get
+    record.cryptarchia.maxTransactions = 2
+    let refsAll = m.selectProposalReferences(
+      state, testLedgerConfigOf(record), SlotNumber(10),
+      verifyPoq = acceptAllPoq, verifyZk = acceptAllZkSig,
+    ).get
+    check:
+      refs == @[tx1.hash]
+      refsAll == @[tx1.hash, tx2.hash]
+
+  test "selectProposalReferences applies max_transactions of the era of the slot":
+    # Era 1 starts at slot 200 and permits 1 transaction.
+    var
+      m = Mempool.init(testEras())
+      state = testGenesisLedgerState()
+      cfg = testLedgerConfig
+    let
+      tx1 = mkValidTxWithOps(1, 1)
+      tx2 = mkValidTxWithOps(1, 2)
+    state.feeMarket.executionBaseFee = 0
+    state.feeMarket.storageGasPrice = 0
+    cfg.eras = twoErasWith:
+      record.cryptarchia.maxTransactions = 1
+    check:
+      m.addAt(tx1, SlotNumber(1))
+      m.addAt(tx2, SlotNumber(2))
+    template selectAt(slot: uint64): seq[Hash32] =
+      m.selectProposalReferences(
+        state, cfg, SlotNumber(slot),
+        verifyPoq = acceptAllPoq, verifyZk = acceptAllZkSig,
+      ).get
+    check:
+      selectAt(199) == @[tx1.hash, tx2.hash]
+      selectAt(200) == @[tx1.hash]
+
   test "selectProposalReferences stops search after MaxConsecutiveCandidateMisses":
-    var m = Mempool.init()
+    var m = Mempool.init(testEras())
     let
       initialTx = mkValidTxWithOps(1, 1)
       initialTxBytes = initialTx.byteLen
-    check m.add(initialTx, SlotNumber(1)) == true
+    check m.addAt(initialTx, SlotNumber(1)) == true
 
     # Add 10 oversized transactions that exceed budget (10 consecutive misses)
     for i in 2 .. 11:
       let overTx = mkValidTxWithOps(50, i)
-      check m.add(overTx, SlotNumber(1)) == true
+      check m.addAt(overTx, SlotNumber(1)) == true
 
     # Add 1 tiny transaction at the end that would fit within budget if search continued
     let
       tinyTx = mkValidTxWithOps(1, 12)
       tinyTxBytes = tinyTx.byteLen
-    check m.add(tinyTx, SlotNumber(1)) == true
+    check m.addAt(tinyTx, SlotNumber(1)) == true
 
     var state = testGenesisLedgerState()
     state.feeMarket.executionBaseFee = 0
     state.feeMarket.storageGasPrice = 0
 
     let refs = m.selectProposalReferences(
-      state, testLedgerConfig, SlotNumber(10),
-      maxBytes = initialTxBytes + tinyTxBytes,
+      state, configWithMaxBytes(initialTxBytes + tinyTxBytes), SlotNumber(10),
       verifyPoq = acceptAllPoq, verifyZk = acceptAllZkSig,
     ).get
     # Search terminated after MaxConsecutiveCandidateMisses (10 misses), tinyTx was not evaluated
@@ -119,30 +176,29 @@ suite "chain/proposal":
       refs[0] == initialTx.hash
 
   test "selectProposalReferences continues search when misses < MaxConsecutiveCandidateMisses":
-    var m = Mempool.init()
+    var m = Mempool.init(testEras())
     let
       initialTx = mkValidTxWithOps(1, 1)
       initialTxBytes = initialTx.byteLen
-    check m.add(initialTx, SlotNumber(1)) == true
+    check m.addAt(initialTx, SlotNumber(1)) == true
 
     # Add 9 oversized transactions that exceed budget (9 misses < MaxConsecutiveCandidateMisses)
     for i in 2 .. 10:
       let overTx = mkValidTxWithOps(50, i)
-      check m.add(overTx, SlotNumber(1)) == true
+      check m.addAt(overTx, SlotNumber(1)) == true
 
     # Add 1 tiny transaction at the end that fits within budget
     let
       tinyTx = mkValidTxWithOps(1, 11)
       tinyTxBytes = tinyTx.byteLen
-    check m.add(tinyTx, SlotNumber(1)) == true
+    check m.addAt(tinyTx, SlotNumber(1)) == true
 
     var state = testGenesisLedgerState()
     state.feeMarket.executionBaseFee = 0
     state.feeMarket.storageGasPrice = 0
 
     let refs = m.selectProposalReferences(
-      state, testLedgerConfig, SlotNumber(10),
-      maxBytes = initialTxBytes + tinyTxBytes,
+      state, configWithMaxBytes(initialTxBytes + tinyTxBytes), SlotNumber(10),
       verifyPoq = acceptAllPoq, verifyZk = acceptAllZkSig,
     ).get
     # Search did not cut off (9 misses < 10), so tinyTx was evaluated and included
@@ -156,7 +212,7 @@ suite "chain/proposal":
       setupState: proc(s: var LedgerState) {.gcsafe, raises: [].} = nil,
   ) =
     var
-      m = Mempool.init()
+      m = Mempool.init(testEras())
       state = testGenesisLedgerState()
     state.feeMarket.executionBaseFee = 0
     state.feeMarket.storageGasPrice = 0
@@ -165,7 +221,7 @@ suite "chain/proposal":
       setupState(state)
 
     check:
-      m.add(transientTx, SlotNumber(1)) == true
+      m.addAt(transientTx, SlotNumber(1)) == true
       m.len == 1
 
     let refs = m.selectProposalReferences(
@@ -236,7 +292,7 @@ suite "chain/proposal":
   test "selectProposalReferences evicts transactions with permanent PermanentInvalidTxProof from mempool":
     check installZksignVk(zksignFixtureVk)
     var
-      m = Mempool.init()
+      m = Mempool.init(testEras())
       state = testGenesisLedgerState()
     state.feeMarket.executionBaseFee = 0
     state.feeMarket.storageGasPrice = 0
@@ -250,7 +306,7 @@ suite "chain/proposal":
       # causing LedgerError.PermanentInvalidTxProof during tryApplyTx
       txInvalid = mkValidTransferTx([u.id], [Note(value: 50, zkPublicKey: pk)])
     check:
-      m.add(txInvalid, SlotNumber(1)) == true
+      m.addAt(txInvalid, SlotNumber(1)) == true
       txInvalid.hash in m
       m.len == 1
 
@@ -302,8 +358,8 @@ suite "chain/proposal":
           declarationId: declarationId(decl), nonce: nonce(0, 1))),
       ]))
     check:
-      chain.mempool.add(tx, SlotNumber(1))
-      chain.mempool.add(zkOpsTx, SlotNumber(1))
+      chain.mempool.addAt(tx, SlotNumber(1))
+      chain.mempool.addAt(zkOpsTx, SlotNumber(1))
 
     var pol = default(ProofOfLeadership)
     pol.leaderKey = testTxKeyPair.pubkey
@@ -328,7 +384,7 @@ suite "chain/proposal":
       verify_signature(proposal.header, proposal.signature)
 
     # The proposal admits and applies cleanly using Ledger.zkSigVerifier.
-    let admittedBlk = admitProposal(proposal, chain.mempool).expect("proposal admits")
+    let admittedBlk = admitProposal(proposal, chain.mempool, chain.eras).expect("proposal admits")
     check:
       admittedBlk.validTxs.len == 2
       chain.tryApplyProposalBlock(admittedBlk).isOk
@@ -386,7 +442,7 @@ suite "chain/proposal":
       proposal.uncleHeaders[0].header == uValid.header
       proposal.uncleHeaders[1].header == siblingCarrier.header
 
-    let admitted = admitProposal(proposal, chain.mempool).expect("proposal admits")
+    let admitted = admitProposal(proposal, chain.mempool, chain.eras).expect("proposal admits")
     check:
       chain.tryApplyProposalBlock(admitted).isOk
       chain.consensus.canonicalTip.id == blockId(proposal.header)
@@ -512,9 +568,9 @@ suite "chain/proposal":
       (txSpendReward, _) = mkTrivialSignedTransfer(
         [rewardNote.id], [Note(value: 100, zkPublicKey: pk)])
 
-    var m = Mempool.init()
+    var m = Mempool.init(testEras())
     for tx in [txDeposit, txLow, txParent, txChild, txWithdraw, txSpendChan, txMid, txHigh, txClaim, txSpendReward]:
-      check m.add(tx, SlotNumber(1))
+      check m.addAt(tx, SlotNumber(1))
 
     # Expected order:
     # 1. txHigh (tip 500)
@@ -565,9 +621,9 @@ suite "chain/proposal":
       (txHalf2, _) = mkTrivialSignedTransfer(
         [uHalf2.id], [Note(value: 10, zkPublicKey: pk)])
 
-    var m = Mempool.init()
+    var m = Mempool.init(testEras())
     for tx in [txSingleOverflow, txRewardOverflow, txHalf1, txHalf2]:
-      check m.add(tx, SlotNumber(1))
+      check m.addAt(tx, SlotNumber(1))
 
     let
       refs = m.selectProposalReferences(
@@ -576,7 +632,7 @@ suite "chain/proposal":
       afterBlock1 = state.tryApplyTxns(
         [txHalf1], SlotNumber(10), default(BlockId),
         testLedgerConfig, acceptAllPoq, acceptAllZkSig).get
-    m.remove(txHalf1.hash, moveToGrace = true)
+    m.pruneTxs([txHalf1], 10)
     check:
       refs == @[txHalf1.hash]
       state.tryApplyTxns(

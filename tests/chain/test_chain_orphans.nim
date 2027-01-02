@@ -336,7 +336,7 @@ suite "chain/orphan_resolution":
 
     let txA = minimalValidSignedTx()
     check:
-      chain.mempool.add(txA, SlotNumber(1))
+      chain.mempool.addAt(txA, SlotNumber(1))
       chain.mempool.len == 1
 
     # Branch A: block a1 with txA
@@ -492,7 +492,7 @@ suite "chain/orphan_resolution":
       vtx = mkValidTx(memHtx)
 
     # 2. Add to mempool
-    check chain.mempool.add(vtx, chain.currentWallclockSlot())
+    check chain.mempool.addAt(vtx, chain.currentWallclockSlot())
 
     # 3. Wire orphan B2 arrives before parent B1
     let
@@ -532,7 +532,7 @@ suite "chain/orphan_resolution":
     # 1. Add valid transaction to mempool
     let vtx = minimalValidSignedTx()
     check:
-      chain.mempool.add(vtx, chain.currentWallclockSlot())
+      chain.mempool.addAt(vtx, chain.currentWallclockSlot())
       chain.mempool.contains(vtx.hash)
 
     # 2. Buffer proposal orphan before parent B1 arrives
@@ -541,7 +541,7 @@ suite "chain/orphan_resolution":
       id1 = blockId(b1.header)
       proposal = childProposal(b1.header, id1, SlotNumber(2), [vtx])
       id2 = blockId(proposal.header)
-      admittedBlk = admitProposal(proposal, chain.mempool).expect("proposal admits")
+      admittedBlk = admitProposal(proposal, chain.mempool, chain.eras).expect("proposal admits")
       applyPropRes = chain.tryApplyProposalBlock(admittedBlk)
     check:
       applyPropRes.isErr
@@ -549,7 +549,7 @@ suite "chain/orphan_resolution":
       chain.orphanPool.hasOrphan(id2)
 
     # 3. Evict transaction completely from mempool (including grace cache)
-    chain.mempool.remove(vtx.hash, moveToGrace = false)
+    chain.mempool.remove(vtx.hash)
     check:
       not chain.mempool.contains(vtx.hash)
       # 4. Ingest parent B1
@@ -620,7 +620,7 @@ suite "chain/orphan_resolution":
     # 2. Ingest admitted o (parent p was never applied or was pruned):
     #    checkTopology returns TopologyStatus.Orphan because p is not in ledger
     let
-      admittedO = admitBlock(o).get()
+      admittedO = admitBlock(o, chain.eras).get()
       oRes = chain.tryApplyPromotedOrphan(admittedO)
     check:
       oRes.isErr

@@ -458,22 +458,6 @@ suite "core/mantle/operations":
     check readOpPayload(payload, pos, OpSdpActive).error ==
       DecodingError.UnknownActivityMetadataType
 
-  test "readOpPayload rejects a CHANNEL_INSCRIBE inscription over MaxOperationDataSize":
-    var payload = newSeq[byte](32)
-    payload.add encodeLe(uint32(MaxOperationDataSize + 1))
-    var pos = 0
-    check readOpPayload(payload, pos, OpChannelInscribe).error ==
-      DecodingError.OperationDataExceeded
-
-  test "readOpPayload rejects CHANNEL_DEPOSIT metadata over MaxOperationDataSize":
-    # ChannelId || InputCount 0 || oversized DepositMetadata prefix
-    var payload = newSeq[byte](32)
-    payload.add 0'u8
-    payload.add encodeLe(uint32(MaxOperationDataSize + 1))
-    var pos = 0
-    check readOpPayload(payload, pos, OpChannelDeposit).error ==
-      DecodingError.OperationDataExceeded
-
   test "readOp returns UnsupportedOpcode on unknown opcode byte":
     var pos = 0
     check readOp([250'u8], pos).error == DecodingError.UnsupportedOpcode

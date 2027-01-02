@@ -94,35 +94,33 @@ proc collectCandidates(
     ready: HeapQueue[Candidate]
     deferred: Table[NoteId, seq[Candidate]]
     queueOrder = 0
-  for hash in m.queue:
-    m.txs.withValue(hash, item):
-      if currentSlot < item.addedAtSlot + TxMaturitySlots:
-        continue
+  for item in m.pendingItems:
+    if currentSlot < item.addedAtSlot + TxMaturitySlots:
+      continue
 
-      let
-        txBytes = item.byteSize.valueOr:
-          let sz = byteLen(item.tx)
-          item.byteSize = Opt.some(sz)
-          sz
-        execGas = item.execGas.valueOr:
-          let eg = txExecutionGas(item.tx, gas).valueOr:
-            continue
-          item.execGas = Opt.some(eg)
-          eg
-        (totalCost, _, _) =
-          builder.state.mandatory_fees(execGas, txBytes).valueOr:
-            continue
-
-      let cand = Candidate(
-        hash: hash,
+    let
+      txBytes = item.byteSize.valueOr:
+        let sz = byteLen(item.tx)
+        item.byteSize = Opt.some(sz)
+        sz
+      execGas = item.execGas.valueOr:
+        let eg = txExecutionGas(item.tx, gas).valueOr:
+          continue
+        item.execGas = Opt.some(eg)
+        eg
+      (totalCost, _, _) =
+        builder.state.mandatory_fees(execGas, txBytes).valueOr:
+          continue
+      cand = Candidate(
+        hash: item.tx.hash,
         tx: item.tx,
         queueOrder: queueOrder,
         txBytes: txBytes,
         execGas: execGas,
         totalCost: totalCost,
       )
-      inc queueOrder
-      enqueueOrDefer(cand, builder, ready, deferred)
+    inc queueOrder
+    enqueueOrDefer(cand, builder, ready, deferred)
   (ready, deferred)
 
 proc selectProposalReferences*(
@@ -132,17 +130,18 @@ proc selectProposalReferences*(
     currentSlot: SlotNumber,
     verifyPoq: ProofOfQuotaVerifier,
     verifyZk: ZkSigVerifier,
-    maxTxs: int = MaxBlockTxs,
-    maxBytes: int = MaxBlockSize,
 ): Result[seq[Hash32], ProposalError] =
   ## Selects the hashes to reference, in block order, sorted by descending
   ## priority fee within the count, execution-gas, byte, and fee-sum bounds.
   ## Spec: [Execution Market v1.2.0 — Block Construction](https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/execution-market.md#block-builder-mechanism-block-construction)
-  # The gas profile and `G_max` come from the era of the slot of the block.
+  # The gas profile, `G_max` and the count and byte limits come from the era
+  # of the slot of the block.
+  template record: EraParameters = cfg.eras.parametersOfSlot(currentSlot)
   let
     workingLedger = tipLedgerState.advanceEpochAndMarket(currentSlot, cfg).valueOr:
       return err(ProposalError.EpochAdvanceFailed)
-  template record: EraParameters = cfg.eras.parametersOfSlot(currentSlot)
+    maxTxs = int(record.cryptarchia.maxTransactions)
+    maxBytes = int(record.cryptarchia.maxTransactionsSize)
 
   var
     refs = newSeqOfCap[Hash32](maxTxs)
@@ -185,7 +184,7 @@ proc selectProposalReferences*(
   for h in toEvict:
     warn "Evicting transaction with invalid cryptographic proof from mempool",
       txHash = h
-    m.remove(h, moveToGrace = false)
+    m.remove(h)
 
   ok(refs)
 

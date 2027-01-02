@@ -22,16 +22,12 @@ export
   decodeFieldElement, decodeFieldElementAt, decodeU32LeLenPrefixed
 
 const
-  MaxBlockTxs* = 1024
   MantleMaxOps* = 255
   MaxInputs = 255
   MaxOutputs* = 255
   MaxSdpLocators* = 8
   MaxLocatorMultiaddrBytes* = 329
-  # MAX_OPERATION_DATA_SIZE, Mantle Transaction Encoding v1.11.0:
-  # https://github.com/logos-co/logos-lips/blob/bd1ca2c881ae94606d4ab23af1255fd922e85dd6/docs/blockchain/raw/mantle-transaction-encoding.md
-  MaxOperationDataSize* = 1_835_008
-  ReferencePrefixLength = 16
+  ReferencePrefixLength* = 16
 
 type
   ChannelId* = Hash32
@@ -168,9 +164,9 @@ func encodeNonce*(value: Nonce): array[NonceLen, byte] =
   encodeLe((uint64(value.lifecycleEpoch) shl 32) or uint64(value.sequence))
 
 func encodeDepositMetadata*(value: DepositMetadata): Result[seq[byte], EncodingError] =
-  ## DepositMetadata = UINT32 *BYTE ; Max MAX_OPERATION_DATA_SIZE bytes
-  if value.len > MaxOperationDataSize:
-    return err(EncodingError.MetadataLengthExceeded)
+  ## DepositMetadata = UINT32 *BYTE
+  # `MAX_OPERATION_DATA_SIZE` is a value of the era record, and the codec has
+  # no era. Validation applies the limit of the era.
   encodeU32LeLenPrefixed(value)
 
 func encodeSignatureCount*(value: SignatureCount): array[2, byte] =
@@ -237,9 +233,8 @@ func encodeOutputs*(value: Outputs): Result[seq[byte], EncodingError] =
   ok(res)
 
 func encodeInscription*(value: Inscription): Result[seq[byte], EncodingError] =
-  ## Inscription = UINT32 *BYTE ; Max MAX_OPERATION_DATA_SIZE bytes
-  if value.len > MaxOperationDataSize:
-    return err(EncodingError.InscriptionLengthExceeded)
+  ## Inscription = UINT32 *BYTE
+  # Validation applies `MAX_OPERATION_DATA_SIZE` of the era.
   encodeU32LeLenPrefixed(value)
 
 func encodeServiceType*(value: ServiceType): byte =
@@ -298,19 +293,15 @@ func readLocator*(data: openArray[byte], pos: var int): Result[Locator, Decoding
     return err(DecodingError.InvalidLocator)
   ok(ma)
 
-func readOperationData(data: openArray[byte], pos: var int): Result[seq[byte], DecodingError] =
-  # The declared length is checked before the buffer, so an oversized prefix
-  # is rejected before any payload is read.
-  var peek = pos
-  if ?readLe[uint32](data, peek) > uint32(MaxOperationDataSize):
-    return err(DecodingError.OperationDataExceeded)
+# The two readers below do not apply `MAX_OPERATION_DATA_SIZE`: the limit is
+# a value of the era record, and the decoder has no era. A declared length
+# above the bytes that remain fails before any payload is read. Validation
+# applies the limit of the era to each transaction before it is used.
+func readDepositMetadata*(data: openArray[byte], pos: var int): Result[DepositMetadata, DecodingError] =
   readU32LeLenPrefixed(data, pos)
 
-func readDepositMetadata*(data: openArray[byte], pos: var int): Result[DepositMetadata, DecodingError] =
-  readOperationData(data, pos)
-
 func readInscription*(data: openArray[byte], pos: var int): Result[Inscription, DecodingError] =
-  readOperationData(data, pos)
+  readU32LeLenPrefixed(data, pos)
 
 func readNonce*(data: openArray[byte], pos: var int): Result[Nonce, DecodingError] =
   let packed = ?readLe[uint64](data, pos)

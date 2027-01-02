@@ -24,6 +24,11 @@ suite "core/era/parameters":
       slotsForBlocks(30, Ratio(num: 1, den: 10)) == 300 # standalone
 
   # Fails on a wrong field order, width or endianness.
+  test "maxOperationDataSize is 1,835,008 bytes for 2 MiB of transactions":
+    check:
+      validRecord.cryptarchia.maxTransactionsSize == 2_097_152'u32
+      validRecord.cryptarchia.maxOperationDataSize == 1_835_008'u32
+
   test "encode writes the known 440 bytes":
     check encode(interopRecord).toHex == interopRecordHex
 

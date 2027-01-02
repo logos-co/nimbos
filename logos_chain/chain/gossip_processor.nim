@@ -14,6 +14,7 @@ import
   stew/byteutils,
   libp2p/peerid,
   libp2p/protocols/pubsub/pubsub,
+  ../core/era/schedule,
   ./block_processor
 
 logScope:
@@ -73,9 +74,14 @@ proc processProposal*(
     debug "GossipSub ignored proposal on an unviable fork", blockId = idHex, src
     return ValidationResult.Ignore
 
+  # Mempool, Effects of Retirement: the node "runs `prune` before it ...
+  # processes a block". For a proposal the processing starts here, before
+  # `admitProposal` resolves the references.
+  bp.mempool.prune(bp.wallclock())
+
   # The checks that need no chain state run here, so the verdict covers all
   # of them and apply does not read the mempool again.
-  let admittedBlk = admitProposal(proposal, bp.mempool).valueOr:
+  let admittedBlk = admitProposal(proposal, bp.mempool, bp.eras).valueOr:
     case error
     of ProposalValidationError.UnresolvedReference:
       debug "GossipSub cannot accept proposal: unresolved reference",
@@ -102,22 +108,41 @@ proc processProposal*(
 proc processTx*(
     bp: BlockProcessor, htx: HashedSignedMantleTx, src: PeerId
 ): ValidationResult =
-  let txHashHex = toHex(htx.hash)
+  let
+    txHashHex = toHex(htx.hash)
+    now = bp.wallclock()
+  # The era in force validates a transaction from gossip.
+  template limits: CryptarchiaParameters =
+    bp.eras.parametersInForce(now).cryptarchia
 
+  # Transaction Admission: "if len(encoded) > MAX_BLOCK_SIZE: return
+  # Reject(TransactionTooLarge)". The spec makes this check before it
+  # decodes. The network layer decodes first. Thus, this is the first check
+  # after the decode.
+  # https://github.com/logos-co/logos-lips/blob/a35a3dca7bf1c7f134e3bbc8d2d057965c4bdb3d/docs/blockchain/raw/mempool.md#transaction-admission
+  if byteLen(htx) > int(limits.maxTransactionsSize):
+    debug "GossipSub rejected mantle tx above max_transactions_size",
+      txHash = txHashHex, src
+    return ValidationResult.Reject
+
+  # TODO(mempool): The spec admits a retired transaction again. This release
+  # ignores it, because the pool does not record the cause of a retirement.
+  # Without the cause, a gossip message can move an included transaction
+  # back to the pending set. Change this when the pool retires transactions
+  # for Inapplicability.
   if htx.hash in bp.mempool:
     trace "GossipSub ignored duplicate tx already in mempool",
       txHash = txHashHex, src
     return ValidationResult.Ignore
 
-  let validTx = validateMantleTxStateless(htx).valueOr:
+  let validTx = validateMantleTxStateless(
+      htx, limits.maxOperationDataSize).valueOr:
     debug "GossipSub rejected invalid mantle tx",
       txHash = txHashHex, error = $error, src
     return ValidationResult.Reject
 
-  let
-    nowSlot = bp.currentWallclockSlot()
-    added = bp.mempool.add(validTx, nowSlot)
-  if not added:
+  # The slot comes from the same clock read as `now`. Slot 0 before genesis.
+  if not bp.mempool.add(validTx, bp.eras.slot_of_time(now).get(0), now):
     trace "GossipSub ignored duplicate tx already in mempool",
       txHash = txHashHex, src
     return ValidationResult.Ignore

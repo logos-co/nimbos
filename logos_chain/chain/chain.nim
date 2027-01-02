@@ -129,7 +129,10 @@ func init*(
       forkChoiceRule = ForkChoiceRule.Bootstrap,
     ),
     ledger: ledger,
-    mempool: Mempool.init(maxMempoolCapacity(secParam)),
+    # The capacity is a local memory limit and not a spec rule. It reads the
+    # record of era 0 only.
+    mempool: Mempool.init(ledger.config.eras, maxMempoolCapacity(
+      secParam, ledger.config.eras.parameters(0).cryptarchia.maxTransactions)),
     wallclock: wallclock,
     orphanPool: OrphanPool(),
   )
@@ -167,10 +170,14 @@ proc init*(
     densitySlotWindow =
       record.cryptarchia.epochSchedule.basePeriodLength div 4))
 
+func eras*(chain: Chain): lent EraSchedule =
+  ## The era schedule of the deployment.
+  chain.ledger.config.eras
+
 proc currentWallclockSlot*(chain: Chain): SlotNumber =
   ## Slot containing the current time. Slot 0 before genesis.
   # The spec defines `slot_of_time` only from genesis on.
-  chain.ledger.config.eras.slot_of_time(chain.wallclock()).get(0)
+  chain.eras.slot_of_time(chain.wallclock()).get(0)
 
 proc readdBranchTxs(chain: var Chain, fromId, toId: BlockId) =
   # TODO: In Bootstrap mode, reorganizations can span deep forks (potentially back to genesis /
@@ -178,7 +185,15 @@ proc readdBranchTxs(chain: var Chain, fromId, toId: BlockId) =
   # abandoned branches can flood the mempool with stale or expired transactions and cause massive
   # CPU and memory spikes. Bound transaction re-addition during deep bootstrap reorgs (e.g. only
   # restore transactions within the last k blocks from oldTip, or skip when reorg depth exceeds k).
-  let nowSlot = chain.currentWallclockSlot()
+  # TODO(mempool): Mempool, Transaction Admission: "All three follow this procedure",
+  # the procedure of Transaction Admission. This path does not apply the size
+  # limit and the stateless checks of the era in force again. With one era
+  # the result is the same.
+  # https://github.com/logos-co/nimbos/issues/329
+  let
+    now = chain.wallclock()
+    # The slot comes from the same clock read as `now`. Slot 0 before genesis.
+    nowSlot = chain.eras.slot_of_time(now).get(0)
   var curr = fromId
   while not curr.isZero and curr != toId:
     let b = chain.blockStore.getBlock(curr).valueOr:
@@ -186,17 +201,18 @@ proc readdBranchTxs(chain: var Chain, fromId, toId: BlockId) =
           missingBlockId = curr, toId = toId
       break
     for vtx in b.txs:
-      discard chain.mempool.add(vtx, nowSlot)
+      discard chain.mempool.add(vtx, nowSlot, now)
     curr = header(b).parentBlock
 
 proc removeBranchTxs(chain: var Chain, fromId, toId: BlockId) =
+  let now = chain.wallclock()
   var curr = fromId
   while not curr.isZero and curr != toId:
     let b = chain.blockStore.getBlock(curr).valueOr:
       warn "Missing block during reorg transaction removal",
           missingBlockId = curr, toId = toId
       break
-    chain.mempool.pruneTxs(b.txs)
+    chain.mempool.pruneTxs(b.txs, now)
     curr = header(b).parentBlock
 
 func pruneStatesBeforeLib(chain: var Chain, newLibId, oldLibId: BlockId) =
@@ -384,7 +400,6 @@ proc applyValidBlock(
     validBlk: ValidBlock,
     headerState: LedgerState,
     id: BlockId,
-    curSlot: SlotNumber,
 ): Result[void, BlockApplyError] =
   let
     preparedState = prepareBlockUpdate(validBlk, chain.ledger, headerState).valueOr:
@@ -399,19 +414,25 @@ proc applyValidBlock(
   chain.ledger.commitUpdate(id, preparedState)
   let newTip = chain.consensus.canonicalTip.id
   chain.handleTipChange(oldTip, newTip)
-  chain.mempool.pruneExpiredTxs(curSlot)
+  # Mempool, Effects of Retirement: the node retires the transactions that
+  # Expiry selects "when it processes a block, and after it retires
+  # transactions for Inclusion in a Canonical Block".
+  chain.mempool.retireExpired(chain.wallclock())
   ok()
 
 proc applyAdmittedBlock(
     chain: var Chain,
     admittedBlk: AdmittedBlock,
     id: BlockId,
-    curSlot: SlotNumber,
 ): Result[void, BlockApplyError] =
+  # Mempool, Effects of Retirement: the node "runs `prune` before it ...
+  # processes a block". For a proposal from gossip, the gate also ran `prune`
+  # before it resolved the references.
+  chain.mempool.prune(chain.wallclock())
   # PoL, then uncles, then transactions, as in steps 2, 3 and 6 of Block
   # Proposal Validation. A synced block has no order rule, so it uses the same
   # order. The order does not change whether the block is accepted. A sender
-  # without stake fails at one proof check, before the up to `MaxUncles` uncle
+  # without stake fails at one proof check, before the up to `max_uncles` uncle
   # signature and proof checks. A bad uncle fails before the transaction
   # checks, whose cost grows with the block.
   let headerState = validatePol(admittedBlk, chain.ledger).valueOr:
@@ -420,10 +441,11 @@ proc applyAdmittedBlock(
   validateUncles(admittedBlk, chain.consensus, chain.ledger).isOkOr:
     chain.orphanPool.reject(id)
     return err(BlockApplyError(kind: UncleRejected, uncleError: error))
-  let validBlk = validateStatelessTransactions(admittedBlk, chain.mempool).valueOr:
+  let validBlk = validateStatelessTransactions(
+      admittedBlk, chain.mempool, chain.eras).valueOr:
     chain.orphanPool.rejectOrPrune(id, shouldRemember(error.statelessError))
     return err(toBlockApplyError(error))
-  chain.applyValidBlock(validBlk, headerState, id, curSlot)
+  chain.applyValidBlock(validBlk, headerState, id)
 
 type
   TopologyStatus* {.pure.} = enum
@@ -435,7 +457,6 @@ proc admitOrBuffer(
     status: TopologyStatus,
     admittedBlk: AdmittedBlock,
     id: BlockId,
-    curSlot: SlotNumber,
 ): Result[void, BlockApplyError] =
   case status
   of TopologyStatus.Orphan:
@@ -443,7 +464,7 @@ proc admitOrBuffer(
       return err(BlockApplyError(kind: OrphanAlreadyBuffered))
     err(BlockApplyError(kind: OrphanBuffered))
   of TopologyStatus.ParentPresent:
-    chain.applyAdmittedBlock(admittedBlk, id, curSlot)
+    chain.applyAdmittedBlock(admittedBlk, id)
 
 func checkTopology*(
     header: Header,
@@ -478,7 +499,7 @@ proc tryApplyPromotedOrphan*(
     chain.orphanPool.reject(id)
     return err(BlockApplyError(kind: UnviableFork))
 
-  chain.applyAdmittedBlock(admittedBlk, id, curSlot)
+  chain.applyAdmittedBlock(admittedBlk, id)
 
 proc tryApplyBlock*(
     chain: var Chain,
@@ -491,10 +512,10 @@ proc tryApplyBlock*(
     status = checkTopology(blk.header, chain.consensus, chain.ledger).valueOr:
       chain.orphanPool.reject(id)
       return err(error)
-    admittedBlk = admitBlock(blk).valueOr:
+    admittedBlk = admitBlock(blk, chain.eras).valueOr:
       return err(toBlockApplyError(error))
 
-  chain.admitOrBuffer(status, admittedBlk, id, curSlot)
+  chain.admitOrBuffer(status, admittedBlk, id)
 
 proc tryApplyProposalBlock*(
     chain: var Chain,
@@ -512,6 +533,6 @@ proc tryApplyProposalBlock*(
       chain.orphanPool.reject(id)
       return err(error)
 
-  chain.admitOrBuffer(status, admittedBlk, id, curSlot)
+  chain.admitOrBuffer(status, admittedBlk, id)
 
 {.pop.}

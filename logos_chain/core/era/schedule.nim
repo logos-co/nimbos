@@ -243,6 +243,12 @@ func era_in_force*(s: EraSchedule, t: uint64): Opt[int] =
   let slot = ? s.slot_of_time(t)
   Opt.some(s.era_of_slot(slot))
 
+func parametersInForce*(s: EraSchedule, t: uint64): lent EraParameters =
+  ## The parameter record of the era in force at time `t`.
+  # Before the start time of era 0 no era is in force. The node then reads
+  # era 0.
+  s.eras[s.era_in_force(t).get(0)].parameters
+
 func refuses_earlier_transactions(s: EraSchedule, n: int): bool =
   # `validate` accepts only version 1, and a version-1 era after a version-1
   # era refuses nothing. So this is false for every schedule today.

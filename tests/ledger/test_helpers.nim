@@ -50,6 +50,23 @@ func testEras*(record = testEraRecord()): EraSchedule =
   EraSchedule.init(
     [(EpochNumber(0), record)], default(BlockId), 0).expect("valid record")
 
+template testErasWith*(body: untyped): EraSchedule =
+  ## `testEras` of `testEraRecord`, after `body` changes its `record`.
+  block:
+    var record {.inject.} = testEraRecord()
+    body
+    testEras(record)
+
+template twoErasWith*(body: untyped): EraSchedule =
+  ## Era 0 of `testEraRecord`, then from epoch 2 an era of `testEraRecord`
+  ## after `body` changes its `record`. Era 1 starts at slot 200.
+  block:
+    var record {.inject.} = testEraRecord()
+    body
+    EraSchedule.init(
+      [(EpochNumber(0), testEraRecord()), (EpochNumber(2), record)],
+      default(BlockId), 0).expect("valid records")
+
 func twoEras*(): EraSchedule =
   ## Era 0 of `testEraRecord`, then from epoch 2 an era with phases 1/1/8
   ## and a learning rate of 1/2. Epochs are 100 slots in both eras, so era 1

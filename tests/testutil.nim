@@ -22,6 +22,7 @@ import
   ../logos_chain/chain/block_processor,
   ./core/mantle/test_helpers
 
+from ../logos_chain/consensus/clock import WallclockSeconds
 from ../logos_chain/core/crypto/types import encodeFieldElement
 from ../logos_chain/core/mantle/primitives import SlotNumber
 from std/algorithm import SortOrder, sort, fill
@@ -200,6 +201,11 @@ const
   DeadBootstrapAddress* =
     "/ip4/127.0.0.1/udp/59999/quic-v1/p2p/12D3KooWDpJ7As7BWAwRMfu1VU2WCqNjvq387JEYKDBj4kx6nXTN"
 
+template addAt*(m: Mempool, tx: ValidSignedMantleTx, slot: SlotNumber): bool =
+  ## Admits `tx` at `slot` and at the time of `slot` in the test schedule.
+  # The test schedule starts at time 0, and a slot is 1 second.
+  m.add(tx, slot, WallclockSeconds(slot))
+
 func minimalSignedTx*(): SignedMantleTx =
   SignedMantleTx(
     tx: MantleTx(ops: @[]),
@@ -355,7 +361,8 @@ func inscribe(size: int, signer: Ed25519PublicKey): Op =
 
 proc mkSizedTx*(bytes: int): HashedSignedMantleTx =
   ## Two-inscription transaction padded to encode to exactly `bytes`. Two ops
-  ## keep each inscription under MaxOperationDataSize at MaxBlockSize.
+  ## keep each inscription under the operation data limit of the era when the
+  ## transaction has the largest size of the era.
   doAssert bytes >= inscribeTxFraming
   let
     padding = bytes - inscribeTxFraming
@@ -365,6 +372,16 @@ proc mkSizedTx*(bytes: int): HashedSignedMantleTx =
     txHash = mantleTxHash(tx).get
     proof = OpProof(kind: opfChannelInscribe, ed25519SigProof: sign(testTxKeyPair.seckey, txHash))
   mkHashedSignedTx(SignedMantleTx(tx: tx, opProofs: @[proof, proof]), txHash)
+
+proc mkInscriptionTx*(inscriptionLen: int): HashedSignedMantleTx =
+  ## Transaction with one inscription of `inscriptionLen` bytes.
+  let
+    tx = MantleTx(ops: @[inscribe(inscriptionLen, testTxKeyPair.pubkey)])
+    txHash = mantleTxHash(tx).get
+    proof = OpProof(
+      kind: opfChannelInscribe,
+      ed25519SigProof: sign(testTxKeyPair.seckey, txHash))
+  mkHashedSignedTx(SignedMantleTx(tx: tx, opProofs: @[proof]), txHash)
 
 proc validSignedTxWithOps*(opsCount: int, txIndex: int): ValidSignedMantleTx =
   createValidTxForTest(hashedSignedTxWithOps(opsCount, txIndex))
@@ -391,10 +408,12 @@ func initBlock*(
     uncleHeaders: openArray[SignedHeader],
     txs: openArray[HashedSignedMantleTx],
 ): Block =
-  doAssert uncleHeaders.len <= MaxUncles,
-    "uncle count exceeds MaxUncles (" & $MaxUncles & "): " & $uncleHeaders.len
-  doAssert txs.len <= MaxBlockTxs,
-    "block tx count exceeds MaxBlockTxs (" & $MaxBlockTxs & "): " & $txs.len
+  doAssert uncleHeaders.len <= MaxEncodedUncles,
+    "uncle count exceeds MaxEncodedUncles (" & $MaxEncodedUncles & "): " &
+      $uncleHeaders.len
+  doAssert txs.len <= MaxEncodedBlockTxs,
+    "block tx count exceeds MaxEncodedBlockTxs (" & $MaxEncodedBlockTxs &
+      "): " & $txs.len
   Block(
     header: header,
     signature: signature,
@@ -501,6 +520,7 @@ func childProposal*(
     parentId: BlockId,
     slot: SlotNumber,
     txs: openArray[ValidSignedMantleTx],
+    uncleHeaders: openArray[SignedHeader] = [],
     keyPair: EdKeyPair = testBlockKeyPair,
 ): Proposal =
   var proofOfLeadership = parentHdr.proofOfLeadership
@@ -511,12 +531,12 @@ func childProposal*(
       bedrockVersion = parentHdr.bedrockVersion,
       parentBlock = parentId,
       slot = slot,
-      uncleHeaders = [],
+      uncleHeaders = uncleHeaders,
       txs = txs,
       proofOfLeadership = proofOfLeadership,
     )
     sig = signHeader(keyPair.seckey, h)
-  initProposal(h, [], txs.mapIt(txReference(it.hash)), sig)
+  initProposal(h, uncleHeaders, txs.mapIt(txReference(it.hash)), sig)
 
 func initGenesisBlock*(validGenesisTx: ValidGenesisMantleTx): Block =
   initBlock(

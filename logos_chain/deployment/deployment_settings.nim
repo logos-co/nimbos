@@ -23,7 +23,9 @@ import
   ./[deployment_settings_helpers, era_schedule]
 
 from ../core/mantle/primitives import TokenValue
-from ../core/types import blockId, createGenesisHeader
+from ../core/mantle/tx_types import rewardClaimTxSize
+from ../core/types import
+  blockId, createGenesisHeader, maxBlockSize, maxProposalSize
 from ../ledger/sdp/blend_rewards import MaxCircuitQuota
 from ../ledger/sdp/blend_token import coreQuota
 from ../ledger/sdp/state import SnapshotFinalizationDelay
@@ -64,7 +66,12 @@ func validateStructure(root: YamlNode): Result[void, string] =
   needPath(["mempool", "pubsub_topic"])
   ok()
 
-const MaxIncludeDepth = 16
+const
+  MaxIncludeDepth = 16
+  # The largest `body_length` of a Blend payload, in bytes.
+  MaxBlendBodyLength = 65_535'u64
+  # The largest synchronization message, in bytes.
+  MaxSyncMessageSize = 16'u64 * 1024 * 1024
 
 proc resolveIncludes(
     node: YamlNode, folder: string, depth = 0): Result[YamlNode, string] =
@@ -185,6 +192,40 @@ func validateEra(eras: EraSchedule, n: int): Result[void, string] =
   # this check. This release refuses it at load.
   need(c.serviceParams[ServiceType.bn] >= SnapshotFinalizationDelay,
     "the inactivity_period of BN must be at least 2")
+  # The spec has no record rule for the uncle window in one era. Uncle
+  # Selection gives the reason for the bound: "`W` carries a virtual upper
+  # bound of ⌊0.6 k⌋ ... it constrains the choice of the constant itself ...
+  # and any retuning of `W` must stay within it." Without the bound, the
+  # proposer can select an uncle whose parent is already pruned. This release
+  # refuses a wider window at load.
+  # https://github.com/logos-co/logos-lips/blob/a35a3dca7bf1c7f134e3bbc8d2d057965c4bdb3d/docs/blockchain/raw/cryptarchia-v1-protocol.md#uncle-selection
+  need(
+    uint64(c.uncleReferenceWindowInBlock) <= 3 * uint64(c.securityParam) div 5,
+    "uncle_reference_window_in_block must be at most 0.6 security_param, " &
+      "rounded down, in this release")
+  # "the largest Block Proposal is at most 65,535 bytes." The sizes are
+  # those of the encoding that this code has. Its header has 297 bytes, and
+  # that of the spec has 296:
+  # https://github.com/logos-co/nimbos/issues/316
+  # https://github.com/logos-co/logos-lips/blob/a35a3dca7bf1c7f134e3bbc8d2d057965c4bdb3d/docs/blockchain/raw/bedrock-eras.md#era-parameters
+  let
+    proposalSize = maxProposalSize(c)
+    claimSize = rewardClaimTxSize()
+  need(proposalSize <= MaxBlendBodyLength,
+    "the largest block proposal must be at most 65535 bytes")
+  # "A transaction holding one `CLAIM_POW_REWARD` and the `TRANSFER` that
+  # spends its note fits both that size and `max_transactions_size`."
+  need(claimSize <= proposalSize,
+    "a reward claim transaction must fit the largest block proposal")
+  need(claimSize <= uint64(c.maxTransactionsSize),
+    "a reward claim transaction must fit max_transactions_size")
+  # "the largest block, with `max_uncles` uncle headers and
+  # `max_transactions_size` bytes of transactions, fits a synchronization
+  # message of at most 16 MiB." The spec at this version gives no byte
+  # encoding for the message. This release counts the block and 1 byte for
+  # the kind of the message.
+  need(1 + maxBlockSize(c) <= MaxSyncMessageSize,
+    "the largest block must fit a synchronization message of 16 MiB")
   ok()
 
 func validateDeploymentSettings*(ds: DeploymentSettings): Result[void, string] =
